@@ -74,9 +74,22 @@ test('Config defaults keep the patch behaviour', () => {
   const defaults = Config({})
   // Settings pages are served only for volatile fields: the Host filters the
   // entry out of the describe form otherwise, so pin the editable shape here.
-  for (const key of ['loopback', 'loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'browserControl']) {
+  for (const key of [
+    'loopback',
+    'loginPage',
+    'notifications',
+    'feishuWebhook',
+    'feishuSecret',
+    'statsPage',
+    'recentTps',
+    'composerNewline',
+    'browserControl',
+  ]) {
     assert.equal(typeof defaults[key]?.get, 'function', `${key} must be volatile`)
   }
+  assert.equal(defaults.feishuWebhook.get(), '')
+  assert.equal(defaults.feishuSecret.get(), '')
+  assert.equal(Config({ feishuWebhook: 'https://example.test/hook' }).feishuWebhook.get(), 'https://example.test/hook')
   assert.equal(typeof defaults.launchToken, 'string', 'launchToken stays out of the settings form')
   assert.deepEqual(featureFlags(defaults), {
     loopback: true,
@@ -169,6 +182,12 @@ test('apply injects one loopback row into the served index', () => {
     { kind: 'global', name: '__DSH_DEV_PLUGINS_COMPOSER__', value: { enabled: true } },
     { kind: 'global', name: '__DSH_DEV_PLUGINS_RECENT_TPS__', value: { enabled: true } },
   ])
+  // The Feishu mirror watches the Host even when its URL is still empty; the
+  // statistics collector owns the other session/event listener.
+  assert.equal(ctx.listenerCount('agent/status'), 1)
+  assert.equal(ctx.listenerCount('agent/error'), 1)
+  assert.equal(ctx.listenerCount('user-questions/request'), 1)
+  assert.equal(ctx.listenerCount('session/event'), 2)
 })
 
 test('apply persists the browser-control switch for the bridge to read at boot', async (t) => {
