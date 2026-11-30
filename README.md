@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D20-green)](./package.json)
 
-A growing collection of plugins for the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh), installed as one bundle. The current release serves the dsh Web UI through a **non-localhost authority** — a reverse proxy, SSH tunnel, or LAN address — without patching the installed dsh, and adds browser notifications, a workspace token-usage page, a recent-output-speed reading, and a composer where Enter inserts a line break.
+A growing collection of plugins for the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh), installed as one bundle. The current release serves the dsh Web UI through a **non-localhost authority** — a reverse proxy, SSH tunnel, or LAN address — without patching the installed dsh, and adds browser notifications mirrored to a Feishu custom bot, a workspace token-usage page, a recent-output-speed reading, and a composer where Enter inserts a line break.
 
 [中文文档](./README.zh-CN.md)
 
@@ -87,6 +87,10 @@ Override the `dsh-dev-plugins` row in the profile patch (`$DSH_HOME/profiles/web
     loginPage: true
     # Enable the browser-notification client half.
     notifications: true
+    # Feishu custom-bot webhook URL; empty disables Feishu messages.
+    feishuWebhook: ''
+    # Feishu custom-bot signature secret; empty sends unsigned messages.
+    feishuSecret: ''
     # Enable the sidebar token statistics page and its read-only data route.
     statsPage: true
     # Show the past five minutes of output speed under the composer and in
@@ -178,6 +182,46 @@ nothing. Permission requires a secure context, so use HTTPS or loopback, not
 plain HTTP on a LAN address. Notification text includes the session title, so
 lock-screen previews may expose it.
 
+### Feishu messages
+
+The Host half also mirrors Session attention to a Feishu custom bot. Unlike the
+browser notification, this does not need an open dsh page: the Host watches its
+own Agent and interaction events. It is independent of the `notifications`
+browser switch. When `feishuWebhook` is non-empty it sends a
+text message for:
+
+- a top-level Session that goes idle — `任务完成：<title>`, or
+  `任务失败：<title>` when an Agent error arrived within the previous 15 seconds;
+- an approval request still unanswered after 1.5 seconds —
+  `需要批准：<title>`, naming the tool;
+- a user question or plan review still unanswered after 1.5 seconds —
+  `需要你的输入：<title>` or `需要确认计划：<title>`.
+
+The Host cannot see whether a page is focused, so unlike the browser half it
+also reports a Session the page is currently showing. Completion uses the same
+3-second settle window as the browser half: a retry, queued continuation, or
+new pending input cancels it. Subagent Sessions (`origin: 'subagent'` or a
+non-zero delegation depth) are skipped; ordinary forked Sessions still report.
+The message is a plain Feishu `text` message; the Host has no page locale to
+read, so the copy is Chinese.
+
+Set both values on the settings page (or in the profile patch). The webhook URL
+is the switch: an empty URL disables the feature and every pending timer. The
+signature secret is optional; when present, each request carries `timestamp`
+and `sign`, computed as
+`base64(HMAC-SHA256(key = timestamp + "\n" + secret, data = ""))`. Create the
+bot in the target Feishu group, enable **签名校验** under its security settings,
+then copy the webhook URL and secret. Both values live in the profile patch in
+plain text, so protect that file and use a bot whose only privilege is posting
+to that group.
+
+Messages are plain text and carry no link back to the Session. Delivery
+failures (invalid URL, HTTP error, or a Feishu `code` other than 0) are logged
+as plugin warnings and are not retried. The webhook must use HTTPS; plain HTTP
+is accepted only for loopback test endpoints. The Host must be able to reach
+the webhook address; a signature mismatch surfaces as `19021 sign match fail`
+in that warning.
+
 ### Token usage statistics
 
 The sidebar gains a **Token usage** entry that opens a page with:
@@ -252,12 +296,14 @@ the settings switch) to remove the pill and the row.
 Settings → **Dev plugins** is a form with one switch per bundle feature, all on
 by default: loopback page view, token sign-in page, browser notifications, token
 usage page, recent output speed, composer Enter rewrite, and browser control.
-Writes go through the Host configuration form, so they land in the profile
-patch as ordinary plugin config and survive restarts.
+It also has two Feishu text fields — webhook URL and signature secret — that
+enable the Host-side mirror described above. Writes go through the Host
+configuration form, so they land in the profile patch as ordinary plugin config
+and survive restarts.
 
-Host-side switches are volatile config: the running plugin reads them live, so
-the sign-in page and the statistics route follow a change without a restart,
-including after a Host plugin reload.
+Host-side settings are volatile config: the running plugin reads them live, so
+the sign-in page, the statistics route, and the Feishu webhook follow a change
+without a restart, including after a Host plugin reload.
 Switches that change the browser half (notifications, the statistics entry, the
 recent-speed reading, the composer rewrite) need a page reload; the page shows a
 reload banner after a write. Browser control is a boot-time MCP child process, so its switch needs a
@@ -398,7 +444,19 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
    browser half registers a `main` panel and a `sidebar.panellist` entry; the
    Host injects `__DSH_DEV_PLUGINS_STATS__` from `config.statsPage`.
 
-8. **Browser control — MCP bridge plus extension.** The bundle patch inserts a `@deepseek-ai/dsh-mcp-client` row (`mcp-browser`, `serverName: browser`) whose stdio command is the running Node interpreter and whose argument is `bridge/index.js`, resolved from `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/dsh-dev-plugins/`. The bridge serves MCP tools and a localhost WebSocket relay; the MV3 extension connects to the relay, owns `chrome.debugger`, and forwards CDP commands and events. Tool calls and the page content they touch never leave the machine.
+7. **Feishu mirror — Host listeners.** `installFeishuNotifier` subscribes to
+   `agent/status`, `agent/error`, `session/event` (the `approval/asked` /
+   `approval/decided` audit pair), and the `user-questions/request` waterfall.
+   An idle transition waits out the 3-second settle; approval, question, and
+   plan-review events wait 1.5 seconds and drop the message when a decision or
+   answer arrives first. The webhook URL and secret are read live through
+   `.get()` on every send, so the settings page enables or disables the mirror
+   without a reload, and an empty URL drops all work. Requests are signed with
+   Node's HMAC-SHA256 and sent by the Host with its own `fetch`, so the
+   notification client never sees either value; the settings page itself reads
+   them to edit.
+
+9. **Browser control — MCP bridge plus extension.** The bundle patch inserts a `@deepseek-ai/dsh-mcp-client` row (`mcp-browser`, `serverName: browser`) whose stdio command is the running Node interpreter and whose argument is `bridge/index.js`, resolved from `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/dsh-dev-plugins/`. The bridge serves MCP tools and a localhost WebSocket relay; the MV3 extension connects to the relay, owns `chrome.debugger`, and forwards CDP commands and events. Tool calls and the page content they touch never leave the machine.
 
 ## Security
 
@@ -409,11 +467,12 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 - **Plain HTTP leaks the token.** Terminate TLS at the proxy or with `--tls-cert/--tls-key`; the upstream guide covers cookie `Secure` behaviour.
 - **The login form does not rate-limit.** It only reveals an input for the same high-entropy launch token the printed URL carries; a proxy-level rate limit is still the right control for exposed endpoints. The form never renders for an authority the Host/Origin fence rejects.
 - **The statistics route exposes usage metadata.** It is authenticated with the same launch-token cookie and trusted-authority fence as `/api`, and it returns only per-workspace and per-day token totals plus workspace paths — never prompts, responses, or tool arguments. Anyone with the owner credential already has the full UI; `statsPage: false` removes the route.
+- **Feishu settings are credentials.** The webhook URL embeds the bot's hook token and the signature secret authorizes posts to that group. Both live in the profile patch and are readable by anyone holding the owner credential (the settings page shows them, and `dsh --dump-config` prints them verbatim), so protect the profile file and give the bot no privilege beyond posting to the target group. `feishuWebhook: ''` stops delivery immediately.
 - **Do not add a CSP that blocks inline scripts.** The loopback row is an inline classic script; dsh's own boot globals already require inline script permission, but a proxy-injected CSP without `'unsafe-inline'` (or a nonce covering it) silently blocks the row while the page still loads.
 
-7. **Composer Enter — client capture listener.** The client half installs one capture-phase `keydown` listener on the page document. A plain Enter inside the composer's Lexical editor (`[data-composer-card]` containing `[data-lexical-editor="true"]`) is cancelled and replayed as the Shift+Enter chord the stock composer already maps to a line break; Cmd/Ctrl+Enter still submits. The rewrite is skipped while a slash-command, mention, or file menu (`[data-trigger-menu]`) is open, and during IME composition.
+8. **Composer Enter — client capture listener.** The client half installs one capture-phase `keydown` listener on the page document. A plain Enter inside the composer's Lexical editor (`[data-composer-card]` containing `[data-lexical-editor="true"]`) is cancelled and replayed as the Shift+Enter chord the stock composer already maps to a line break; Cmd/Ctrl+Enter still submits. The rewrite is skipped while a slash-command, mention, or file menu (`[data-trigger-menu]`) is open, and during IME composition.
 
-9. **Recent output speed — host projection plus a replaced dock cell.** The Host
+10. **Recent output speed — host projection plus a replaced dock cell.** The Host
    registers a `devPluginsRecentTps` session projection that keeps six minutes
    of settled decode samples (first token, message, provider output tokens),
    folded from the compact assistant streams and pruned against the event clock;
@@ -446,6 +505,7 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
   hidden in long Sessions.
 - The composer Enter rewrite depends on dsh-internal DOM markers (`[data-composer-card]`, `[data-lexical-editor="true"]`, `[data-trigger-menu]`). If a future dsh release renames them, the listener finds no composer and silently no-ops, restoring stock Enter-sends; it never breaks the page.
 - The login form wraps `connection.authorizeIndex` and reads `browserAuth.isAuthenticated`. If a future dsh version removes either, the form is skipped and the bare URL answers the stock plain `401`; the rest of the plugin keeps working.
+- Feishu delivery needs `agent/status`, `agent/error`, the `session/event` approval audit pair, and the `user-questions/request` waterfall. If a future dsh version drops one, that event class stays silent while the browser half keeps working. The Host must reach the webhook over HTTPS (loopback HTTP is allowed for tests); messages are not retried, and the settings are stored in plain text in the profile patch.
 - Browser notifications need the client module system plus `ctx.uiSession.sessionStatus` and `ctx.sessions`; if a future dsh version drops either, the client half stays inert while the Host half keeps working. The page must stay open for notifications; there is no service worker or push subscription. the client session list projects the raw `parentSessionId` field onto rows as `parentId`; both shapes suppress a row that carries a parent link, so subagent rows stop notifying.
 - Token statistics need `ctx.sessionQuery` (`listSessions` and `readSession`), `ctx.workspaceRegistry` (optional; an absent registry falls back to per-directory grouping), and `ctx.webServer.register`. When the session query service is missing, the data route answers `503` and the panel shows its load error.
 - The pin runs once at startup. A host-plugin reload (HMR) can rebuild the Connection service from dsh's cached per-process token and will not reprint the startup URL; restart `dsh web` after changing the token or the dsh version.

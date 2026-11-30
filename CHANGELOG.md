@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.11.0 — 2026-12-01
+
+Mirror Session attention to a Feishu custom bot from the Host.
+
+- New host module `lib/feishu.js`: an idle top-level Session sends
+  `任务完成` / `任务失败` after the same three-second settle the browser half
+  uses; approval, question, and plan-review prompts send after a 1.5-second
+  grace unless they settle first. Subagent and parent-linked Sessions are
+  skipped, and the 15-second Agent-error window matches the browser pairing.
+- Delivery is Host-side, so it does not need an open dsh page. The webhook URL
+  is the switch: empty disables the mirror and its timers. The optional
+  signature secret signs each request with
+  `base64(HMAC-SHA256(timestamp + "\n" + secret, ""))` and is sent as the
+  Feishu `timestamp`/`sign` pair.
+- Settings → **Dev plugins** gains `feishuWebhook` and `feishuSecret` text
+  fields; both are volatile config, so a save applies to the next message
+  without a reload or restart. Both stay plain text in the profile patch;
+  the README documents the credential exposure.
+- Tests cover the signature vector, request payload, Host event mapping,
+  settle/grace timers, subagent filtering, live enable/disable, and disposal.
+
 ## 0.10.1 — 2026-11-21
 
 Keep the turn/step counts in front of the trailing TPS.

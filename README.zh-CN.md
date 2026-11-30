@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D20-green)](./package.json)
 
-一组以单个 bundle 安装的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）插件。当前版本让 dsh 的 Web UI 可以通过**非 localhost 地址**访问 —— 反向代理、SSH 隧道或局域网地址均可 —— 无需修改已安装的 dsh 源码，并附带浏览器通知、工作区 token 用量页、近期输出速度读数，以及回车换行的输入框。
+一组以单个 bundle 安装的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）插件。当前版本让 dsh 的 Web UI 可以通过**非 localhost 地址**访问 —— 反向代理、SSH 隧道或局域网地址均可 —— 无需修改已安装的 dsh 源码，并附带浏览器通知、同步到飞书自定义机器人的消息、工作区 token 用量页、近期输出速度读数，以及回车换行的输入框。
 
 [English](./README.md)
 
@@ -87,6 +87,10 @@ dsh web --host 127.0.0.1 --port 3080 --no-open
     loginPage: true
     # 启用浏览器通知的客户端半边。
     notifications: true
+    # 飞书自定义机器人 webhook 地址；留空即关闭飞书消息。
+    feishuWebhook: ''
+    # 飞书自定义机器人签名校验密钥；留空则不带签名。
+    feishuSecret: ''
     # 启用侧边栏 Token 统计页及其只读数据路由。
     statsPage: true
     # 在输入框下方与会话统计中显示近 5 分钟的输出速度。
@@ -134,6 +138,20 @@ bundle 还带一个手写、无需构建的浏览器客户端：监听 Session �
 
 限制：这里用的是页面级 Web Notification，不是 Web Push。dsh 页面必须保持打开（可以切到后台）；浏览器完全关闭后不会收到通知。通知权限需要安全上下文，因此使用 HTTPS 或 loopback，局域网纯 HTTP 不行。通知正文包含会话标题，锁屏预览可能暴露它。
 
+### 飞书消息
+
+宿主半边还会把会话提醒同步到飞书自定义机器人。与浏览器通知不同，这不需要打开 dsh 页面：宿主直接监听自己的 Agent 和交互事件；它也不受 `notifications` 浏览器开关影响。`feishuWebhook` 非空时，以下情况会发一条文本消息：
+
+- 顶层会话进入空闲 —— `任务完成：<标题>`；如果此前 15 秒内收到 Agent 错误，则发 `任务失败：<标题>`；
+- 批准请求等待 1.5 秒仍未处理 —— `需要批准：<标题>`，正文带上工具名；
+- 用户提问或计划确认等待 1.5 秒仍未处理 —— `需要你的输入：<标题>` 或 `需要确认计划：<标题>`。
+
+宿主看不到页面是否聚焦，因此与浏览器半边不同，当前页面正在查看的会话也会上报。完成/失败沿用浏览器半边的 3 秒结算窗口：期间发生重试、排队的后续消息或新的待处理输入，消息会被取消。子代理会话（`origin: 'subagent'` 或非零 delegationDepth）会被跳过；普通 fork 会话仍会上报。消息是普通飞书 `text` 消息；宿主没有页面语言可读，因此文案固定为中文。
+
+在设置页（或 profile patch）填写两个值。webhook 地址就是功能开关：留空即关闭功能并清空所有等待中的定时器。签名密钥可留空；填写后每个请求都带 `timestamp` 和 `sign`，算法为 `base64(HMAC-SHA256(key = timestamp + "\n" + secret, data = ""))`。在飞书目标群里创建自定义机器人，在安全设置里启用**签名校验**，再复制 webhook 地址和密钥。两个值都以明文存进 profile patch，请保护该文件，并只给机器人发消息到目标群的权限。
+
+消息是纯文本，不带回到会话的链接。投递失败（URL 非法、HTTP 错误或飞书返回非 0 的 `code`）只记为插件警告，不会重试。webhook 必须使用 HTTPS，纯 HTTP 仅接受回环测试地址。宿主必须能访问 webhook 地址；签名不匹配会以 `19021 sign match fail` 出现在警告里。
+
 ### Token 统计
 
 侧边栏新增 **Token 统计** 入口，打开后包含：
@@ -161,9 +179,9 @@ bundle 还带一个手写、无需构建的浏览器客户端：监听 Session �
 
 ### 设置页
 
-设置 → **开发插件** 是一张开关表单，每项 bundle 功能一个开关，默认全部打开：回环页面视图、令牌登录页、浏览器通知、Token 统计页、近期输出速度、输入框回车换行、浏览器控制。写入走宿主配置表单，因此会作为普通插件配置写进 profile patch，重启后仍然保留。
+设置 → **开发插件** 是一张开关表单，每项 bundle 功能一个开关，默认全部打开：回环页面视图、令牌登录页、浏览器通知、Token 统计页、近期输出速度、输入框回车换行、浏览器控制。表单还包含两个飞书文本框 —— webhook 地址和签名密钥 —— 用来启用上面的宿主侧同步。写入走宿主配置表单，因此会作为普通插件配置写进 profile patch，重启后仍然保留。
 
-宿主侧开关是 volatile 配置：运行中的插件实时读取，因此登录页和统计路由改完立即生效，无需重启，Host 插件重载后也保持一致。作用于浏览器半边的开关（通知、统计入口、近期速度读数、回车换行）需要刷新页面，页面在写入后会显示刷新提示条。浏览器控制是启动时拉起的 MCP 子进程，必须重启 `dsh web` 才生效。
+宿主侧设置是 volatile 配置：运行中的插件实时读取，因此登录页、统计路由和飞书 webhook 改完立即生效，无需重启，Host 插件重载后也保持一致。作用于浏览器半边的开关（通知、统计入口、近期速度读数、回车换行）需要刷新页面，页面在写入后会显示刷新提示条。浏览器控制是启动时拉起的 MCP 子进程，必须重启 `dsh web` 才生效。
 
 ### 输入框：回车换行
 
@@ -239,8 +257,9 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 
 5. **通知 —— 客户端插件。** `package.json` 声明 `dsh.client`（`platform: web`）并导出 `./client`；`dsh-client-modules` 把浏览器 bundle 发给页面。客户端通过 `sessions` 与 `uiSession` 服务订阅 `ctx.uiSession.sessionStatus`，在本地发 Web Notification；`ctx.remote.$on('api-session/error')` 为下一次空闲转变提供失败详情。宿主侧只注入 `config.notifications` 对应的 `__DSH_DEV_PLUGINS_NOTIFY__` 开关。
 6. **Token 统计 —— 宿主路由加客户端页面。** 每个会话日志被折叠成 provider usage 结算记录（`assistant/message`/`assistant/attempt` 的 usage 样本，处理替换与重试），并按会话 id 缓存。`session/event` 监听器把会话标脏，下次请求只重读变化部分。宿主在 `ctx.webServer` 上注册精确路由 `/dsh-dev-plugins/stats/data`，并用 `connection.isTrusted` 与 `connection.browserAuth.isAuthenticated` 校验。浏览器半边注册 `main` 面板与 `sidebar.panellist` 入口；宿主根据 `config.statsPage` 注入 `__DSH_DEV_PLUGINS_STATS__` 开关。
+7. **飞书同步 —— 宿主监听器。** `installFeishuNotifier` 订阅 `agent/status`、`agent/error`、`session/event`（`approval/asked` / `approval/decided` 审计对）和 `user-questions/request` waterfall。空闲转变先等 3 秒结算；批准、提问与计划确认等 1.5 秒，期间收到决定或回答就不发。webhook 地址和密钥在每次发送时通过 `.get()` 实时读取，因此设置页改完立即生效；地址为空时不做任何发送。请求由宿主用 Node HMAC-SHA256 签名并通过宿主自己的 `fetch` 发出，通知客户端看不到这两个值；设置页本身会读取它们以便编辑。
 
-8. **浏览器控制 —— MCP bridge 加扩展。** bundle patch 插入一行 `@deepseek-ai/dsh-mcp-client`（`mcp-browser`，`serverName: browser`），stdio 命令是当前 Node 解释器，参数是按 `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/dsh-dev-plugins/` 解析出的 `bridge/index.js`。bridge 提供 MCP 工具和本机 WebSocket 中继；MV3 扩展连中继、持有 `chrome.debugger`、转发 CDP 命令与事件。工具调用及其触碰的页面内容都不离开本机。
+9. **浏览器控制 —— MCP bridge 加扩展。** bundle patch 插入一行 `@deepseek-ai/dsh-mcp-client`（`mcp-browser`，`serverName: browser`），stdio 命令是当前 Node 解释器，参数是按 `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/dsh-dev-plugins/` 解析出的 `bridge/index.js`。bridge 提供 MCP 工具和本机 WebSocket 中继；MV3 扩展连中继、持有 `chrome.debugger`、转发 CDP 命令与事件。工具调用及其触碰的页面内容都不离开本机。
 
 ## 安全说明
 
@@ -252,11 +271,12 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - **通知会在系统通知/锁屏上显示会话标题。** 权限按浏览器来源授予；对共享屏幕或锁屏环境敏感时可用 `notifications: false` 关闭。
 - **登录表单不做限流。** 它只是把同一个高熵启动令牌的输入入口暴露出来；对公网端点仍建议在代理层做限流。Host/Origin 围栏拒绝的权威永远不会看到表单。
 - **统计路由会暴露用量元数据。** 它与 `/api` 使用同一套启动令牌 Cookie 和受信任权威围栏；返回内容只有按工作区/按天的 token 总量和工作区路径，不含提示词、回复或工具参数。持有 owner 凭据的人本来就能看到完整界面；`statsPage: false` 可移除该路由。
+- **飞书配置就是凭据。** webhook 地址内嵌机器人 hook token，签名密钥授权向该群发消息。两者都以明文保存在 profile patch 中，持有 owner 凭据的人（设置页）也能读到，`dsh --dump-config` 也会原样打印；请保护 profile 文件，并只给机器人发消息到目标群的权限。`feishuWebhook: ''` 会立即停止投递。
 - **不要新增会拦截内联脚本的 CSP。** 回环视图行是一段内联经典脚本；dsh 自身的启动全局变量已经要求内联脚本权限，但代理注入的不含 `'unsafe-inline'`（或未用 nonce 覆盖）的 CSP 会静默拦截该脚本，而页面仍能加载。
 
-7. **输入框回车 —— 客户端捕获监听。** 客户端半边在页面 document 上安装一个捕获阶段的 `keydown` 监听器。位于聊天输入框 Lexical 编辑器内（`[data-composer-card]` 中的 `[data-lexical-editor="true"]`）的普通回车会被取消，并重放成上游已经映射为换行的 Shift+回车；Cmd/Ctrl+回车仍然发送。斜杠命令、提及或文件菜单（`[data-trigger-menu]`）打开时，以及输入法组词期间，不执行改写。
+8. **输入框回车 —— 客户端捕获监听。** 客户端半边在页面 document 上安装一个捕获阶段的 `keydown` 监听器。位于聊天输入框 Lexical 编辑器内（`[data-composer-card]` 中的 `[data-lexical-editor="true"]`）的普通回车会被取消，并重放成上游已经映射为换行的 Shift+回车；Cmd/Ctrl+回车仍然发送。斜杠命令、提及或文件菜单（`[data-trigger-menu]`）打开时，以及输入法组词期间，不执行改写。
 
-9. **近期输出速度 —— 宿主投影加替换的 dock 单元。** 宿主注册 `devPluginsRecentTps` 会话投影，从紧凑的 assistant 流里折叠每个已结算 step 的首 token、消息时间与 provider 输出 token，按事件时钟裁剪到 6 分钟，并作为 wire 投影发给浏览器。客户端半边以同 id/同 order、更低 priority 重新注册官方 `activity` 单元（官方文档的替换缝），渲染计数加近 5 分钟速度，并自己渲染会话统计弹窗：保留整会话各行，追加近 5 分钟行；不再做 DOM 注入。宿主根据 `config.recentTps` 注入 `__DSH_DEV_PLUGINS_RECENT_TPS__` 开关。
+10. **近期输出速度 —— 宿主投影加替换的 dock 单元。** 宿主注册 `devPluginsRecentTps` 会话投影，从紧凑的 assistant 流里折叠每个已结算 step 的首 token、消息时间与 provider 输出 token，按事件时钟裁剪到 6 分钟，并作为 wire 投影发给浏览器。客户端半边以同 id/同 order、更低 priority 重新注册官方 `activity` 单元（官方文档的替换缝），渲染计数加近 5 分钟速度，并自己渲染会话统计弹窗：保留整会话各行，追加近 5 分钟行；不再做 DOM 注入。宿主根据 `config.recentTps` 注入 `__DSH_DEV_PLUGINS_RECENT_TPS__` 开关。
 
 ## 兼容性
 
@@ -272,6 +292,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - 替换后的统计胶囊依赖 `conversation.composer.dock` 插槽契约、`sessionStats` 投影（或其 Chat 节点回退）、`chat` 标准 props，以及 `sessionProjections` 注册表里的 `devPluginsRecentTps`。若 dsh 去掉插槽契约，官方胶囊保持原样；缺少投影时读数回退到分页的 Chat 节点，而较早历史的 `firstTokenTime` 为 null，长会话可能一直不显示。
 - 输入框回车改写依赖 dsh 内部 DOM 标记（`[data-composer-card]`、`[data-lexical-editor="true"]`、`[data-trigger-menu]`）。若未来 dsh 改名，监听器找不到输入框便静默失效，恢复上游“回车发送”，不会破坏页面。
 - 登录表单包装 `connection.authorizeIndex` 并读取 `browserAuth.isAuthenticated`。若未来 dsh 移除二者，表单会被跳过，裸地址恢复上游纯文本 `401`，插件其余功能继续工作。
+- 飞书投递依赖 `agent/status`、`agent/error`、`session/event` 的批准审计事件对，以及 `user-questions/request` waterfall。若未来 dsh 移除其中一项，对应事件类型会静默失效，浏览器半边继续工作。宿主必须能通过 HTTPS 访问 webhook（测试可用回环 HTTP）；消息不重试，设置以明文保存在 profile patch。
 - 浏览器通知依赖客户端模块系统、`ctx.uiSession.sessionStatus` 与 `ctx.sessions`；若未来 dsh 移除其中任一项，客户端半边会静默失效，宿主半边继续工作。通知要求页面保持打开，没有 service worker 或 push 订阅。客户端会话列表会把原始 `parentSessionId` 字段投影到行上的 `parentId`；两种形状都会抑制带父链接的行，因此子会话行不会再发通知。
 - Token 统计依赖 `ctx.sessionQuery`（`listSessions` 与 `readSession`）、`ctx.workspaceRegistry`（可选；缺失时回退为按目录分组）以及 `ctx.webServer.register`。会话查询服务缺失时，数据路由返回 `503`，页面显示加载错误。
 - 固定动作只在启动时执行一次。宿主插件热重载（HMR）可能用 dsh 缓存的每进程令牌重建 Connection 服务，且不会重新打印启动 URL；更换令牌或升级 dsh 后请重启 `dsh web`。

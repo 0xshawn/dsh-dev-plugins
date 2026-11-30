@@ -1,7 +1,7 @@
 {
   "name": "dsh-dev-plugins",
-  "version": "0.10.1",
-  "description": "Public DeepSeek Harness (dsh) dev plugins: non-localhost Web UI serving, browser notifications, workspace token statistics, a recent output speed reading, browser control through a Chrome extension, and a newline-on-Enter composer, without patching the installed dsh.",
+  "version": "0.11.0",
+  "description": "Public DeepSeek Harness (dsh) dev plugins: non-localhost Web UI serving, browser notifications mirrored to a Feishu custom bot, workspace token statistics, a recent output speed reading, browser control through a Chrome extension, and a newline-on-Enter composer, without patching the installed dsh.",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -14,7 +14,9 @@
     "web-token",
     "notifications",
     "token-usage",
-    "statistics"
+    "statistics",
+    "feishu",
+    "webhook"
   ],
   "license": "MIT",
   "author": "shawn (https://github.com/0xshawn)",

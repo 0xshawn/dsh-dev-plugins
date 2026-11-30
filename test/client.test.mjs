@@ -1062,10 +1062,118 @@ test('the settings section exposes one switch per bundle feature', async () => {
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(calls, [['loopback', false]])
 
+  const inputs = flatten(page).filter((node) => node.type === 'input')
+  assert.equal(inputs.length, 2)
+  assert.deepEqual(inputs.map((node) => node.props.type), ['text', 'password'])
+  assert.deepEqual(inputs.map((node) => node.props.value), ['', ''])
+  const saveButtons = flatten(page).filter((node) => node.type === 'button' && node.props.className === 'dsh-settings-save')
+  assert.equal(saveButtons.length, 2)
+  assert.equal(saveButtons.every((node) => node.props.disabled), true)
+
   snapshot = { ...snapshot, writable: false }
   const readOnlyPage = components[0]({ t: (key) => key })
   const readOnlySwitches = flatten(readOnlyPage).filter((node) => node.type === 'button' && node.props.role === 'switch')
   assert.equal(readOnlySwitches.every((node) => node.props.disabled), true)
+})
+
+test('the Feishu fields save through the config form', async () => {
+  const calls = []
+  const hookSlots = []
+  let hookIndex = 0
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => {
+      const index = hookIndex
+      hookIndex += 1
+      if (!(index in hookSlots)) hookSlots[index] = typeof initial === 'function' ? initial() : initial
+      return [
+        hookSlots[index],
+        (value) => {
+          hookSlots[index] = typeof value === 'function' ? value(hookSlots[index]) : value
+        },
+      ]
+    },
+    useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
+    useEffect: () => {},
+  }
+  const client = await loadClientBundle({ react })
+  const components = []
+  let snapshot = { status: 'ready', writable: true, value: { feishuWebhook: '', feishuSecret: '' } }
+  const form = {
+    subscribe: () => () => {},
+    getSnapshot: () => snapshot,
+    set: async (field, value) => {
+      calls.push([field, value])
+      return true
+    },
+  }
+  const ctx = {
+    configForms: {
+      get: () => form,
+      whileServed: (namespaces, register) => register(),
+    },
+    slots: {
+      inject: (seat, callback) => callback(),
+      register: (registration, component) => {
+        components.push(component)
+        return () => {}
+      },
+    },
+    locale: { register: () => () => {}, bind: () => (key) => key },
+    effect: (callback) => callback(),
+  }
+  assert.equal(client.__test.installSettingsPanelWith(ctx), true)
+  const flatten = (node, out = []) => {
+    if (Array.isArray(node)) {
+      for (const child of node) flatten(child, out)
+      return out
+    }
+    if (node === null || node === undefined || typeof node !== 'object') return out
+    out.push(node)
+    for (const child of node.children ?? []) flatten(child, out)
+    return out
+  }
+  const render = () => {
+    hookIndex = 0
+    return components[0]({ t: (key) => key })
+  }
+
+  let page = render()
+  let inputs = flatten(page).filter((node) => node.type === 'input')
+  const webhook = 'https://open.feishu.cn/open-apis/bot/v2/hook/example'
+  inputs[0].props.onChange({ target: { value: webhook } })
+  page = render()
+  inputs = flatten(page).filter((node) => node.type === 'input')
+  assert.equal(inputs[0].props.value, webhook)
+  const save = flatten(page).find((node) => node.type === 'button' && node.props.className === 'dsh-settings-save')
+  assert.equal(save.props.disabled, false)
+  save.props.onClick()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(calls, [['feishuWebhook', webhook]])
+
+  page = render()
+  inputs = flatten(page).filter((node) => node.type === 'input')
+  inputs[1].props.onChange({ target: { value: 'signature-secret' } })
+  page = render()
+  inputs = flatten(page).filter((node) => node.type === 'input')
+  let prevented = false
+  inputs[1].props.onKeyDown({
+    key: 'Enter',
+    preventDefault: () => {
+      prevented = true
+    },
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(prevented, true)
+  assert.deepEqual(calls, [
+    ['feishuWebhook', webhook],
+    ['feishuSecret', 'signature-secret'],
+  ])
+
+  snapshot = { ...snapshot, writable: false }
+  const readOnlyPage = render()
+  const readOnlyInputs = flatten(readOnlyPage).filter((node) => node.type === 'input')
+  assert.equal(readOnlyInputs.every((node) => node.props.disabled), true)
 })
 
 test('the composer switch is read from the host-injected global', async () => {
