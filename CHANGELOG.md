@@ -13,6 +13,11 @@ Federation gateway: serve several dsh web processes through one origin.
 - Tests cover list merging, id routing, workspace-owned creation, mux routing,
   the workspace-follow fan-in, and cookie/authority rewriting against fake dsh
   processes.
+- Verified against two live dsh 0.2.2-rc.4 processes over an SSH tunnel: the
+  merged `session/list` returned 333 items against 219 from the hub alone, the
+  merged `workspace/follow` baseline returned 33 workspaces against 18, and
+  `session/state` plus `session/page` for a node Session succeeded through the
+  gateway while the hub answered `session/not-found`.
 - Documented the topology, the merged and routed endpoints, and the limits that
   follow from speaking the wire protocol instead of patching dsh.
 

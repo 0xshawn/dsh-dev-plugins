@@ -132,7 +132,7 @@ export class Upstream {
         method: options.method,
         headers: this.requestHeaders(options.headers),
       }, (res) => {
-        const headers = copyHeaders(res.headers)
+        const headers = copyHeaders(res.headers, this.transparent)
         response.writeHead(res.statusCode ?? 502, headers)
         res.pipe(response)
         res.on('end', resolve)
@@ -189,10 +189,16 @@ export class Upstream {
  * @param source - Node response headers.
  * @returns a header object for the browser response.
  */
-export function copyHeaders(source) {
+export function copyHeaders(source, keepCookies = false) {
   const headers = {}
   for (const [name, value] of Object.entries(source)) {
-    if (DROP_RESPONSE_HEADERS.has(name.toLowerCase()) || value === undefined) continue
+    const lower = name.toLowerCase()
+    if (value === undefined) continue
+    if (lower === 'set-cookie') {
+      if (keepCookies) headers[name] = value
+      continue
+    }
+    if (DROP_RESPONSE_HEADERS.has(lower)) continue
     headers[name] = value
   }
   return headers

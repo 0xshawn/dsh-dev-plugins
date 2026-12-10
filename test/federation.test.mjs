@@ -36,7 +36,7 @@ async function startFakeDsh(options = {}) {
       const envelope = JSON.parse(body === '' ? '{}' : body)
       const respond = value => {
         const text = JSON.stringify({ type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value } })
-        response.writeHead(200, { 'content-type': 'application/json' })
+        response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'upstream-only=1; Path=/' })
         response.end(text)
       }
       if (endpoint === 'session/list') return respond({ items: sessions })
@@ -103,7 +103,7 @@ async function post(base, endpoint, payload) {
   const response = await fetch(`${base}/api/${endpoint}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ type: 'client-request', rpcId: 'rpc-1', ...payload }),
+    body: JSON.stringify({ type: 'client-request', rpcId: 'rpc-1', method: endpoint, payload: { args: payload.args ?? {} } }),
   })
   return await response.json()
 }
@@ -218,6 +218,25 @@ test('workspace/follow merges the baseline of every upstream', async () => {
   }
 })
 
+test('the hub keeps its Set-Cookie while node cookies stay server-side', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [], workspaces: [] })
+  const node = await startFakeDsh({ name: 'mac', sessions: [], workspaces: [] })
+  const gateway = await startGateway(hub, node)
+  try {
+    const exchange = await fetch(`${gateway.url}/?token=hub-token`, { redirect: 'manual' })
+    assert.equal(exchange.status, 302)
+    assert.match(exchange.headers.get('set-cookie') ?? '', /dsh-auth-fake/)
+    const entry = await fetch(`${gateway.url}/api/session/list`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'r3', method: 'session/list', payload: { args: { _request: {} } } }),
+    })
+    assert.equal(entry.headers.get('set-cookie'), null)
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
 test('upstream requests present the upstream authority and its own cookie', async () => {
   const hub = await startFakeDsh({ name: 'hub', workspaces: [workspace('w-hub', 'hub')] })
   const node = await startFakeDsh({ name: 'mac', workspaces: [workspace('w-mac', 'mac')] })
@@ -226,7 +245,7 @@ test('upstream requests present the upstream authority and its own cookie', asyn
     await fetch(`${gateway.url}/api/session/list`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: 'public-session=1', origin: 'https://dsh.example.com' },
-      body: JSON.stringify({ type: 'client-request', rpcId: 'r0', args: {} }),
+      body: JSON.stringify({ type: 'client-request', rpcId: 'r0', method: 'session/list', payload: { args: {} } }),
     })
     const nodeCall = node.calls[0]
     assert.equal(nodeCall.cookie, 'dsh-auth-fake=cookie')
@@ -240,7 +259,7 @@ test('upstream requests present the upstream authority and its own cookie', asyn
     const response = await fetch(`${gateway.url}/api/session/list`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ type: 'client-request', rpcId: 'r2', args: {} }),
+      body: JSON.stringify({ type: 'client-request', rpcId: 'r2', method: 'session/list', payload: { args: {} } }),
     })
     assert.equal(response.headers.get('set-cookie'), null)
   } finally {

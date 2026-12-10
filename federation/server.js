@@ -88,7 +88,11 @@ export function createFederationServer(config, logger = console) {
       try {
         envelope = JSON.parse(result.body.toString('utf8'))
       } catch {
+        logger.warn?.(`dsh-federation: ${upstream.id} answered session/list with ${String(result.status)}`)
         return { upstream, items: [], envelope: undefined }
+      }
+      if (result.status !== 200 || envelope?.result?.ok !== true) {
+        logger.warn?.(`dsh-federation: ${upstream.id} refused session/list with ${String(result.status)}`)
       }
       const items = Array.isArray(envelope?.result?.value?.items) ? envelope.result.value.items : []
       for (const item of items) remember(item?.sessionId, upstream.id)
@@ -124,21 +128,21 @@ export function createFederationServer(config, logger = console) {
    * Route `session/create` by the requested workspace.
    */
   const routeSessionCreate = async (request, response, body, json) => {
-    const target = upstreamFor(json?.args ?? {})
+    const target = upstreamFor(requestArgs(json))
     const result = await target.call({ method: request.method, path: request.url, headers: request.headers, body })
     const envelope = parseJson(result.body)
     const sessionId = envelope?.result?.value?.sessionId
     if (typeof sessionId === 'string') {
       remember(sessionId, target.id)
-      const workspaceId = json?.args?.workspaceId
+      const workspaceId = requestArgs(json).workspaceId
       if (typeof workspaceId === 'string' && ownerOf(workspaceId) === null) remember(workspaceId, target.id)
     }
-    return writeResponse(response, result)
+    return writeResponse(response, result, target.transparent)
   }
 
   /** Forward one API call, choosing the upstream by owned ids in its args. */
   const forwardApi = async (request, response, body, json) => {
-    const target = upstreamFor(json?.args ?? {})
+    const target = upstreamFor(requestArgs(json))
     const result = await target.call({ method: request.method, path: request.url, headers: request.headers, body })
     const envelope = parseJson(result.body)
     if (envelope?.result?.ok === true) {
@@ -150,7 +154,7 @@ export function createFederationServer(config, logger = console) {
         if (typeof item?.workspaceId === 'string') remember(item.workspaceId, target.id)
       }
     }
-    return writeResponse(response, result)
+    return writeResponse(response, result, target.transparent)
   }
 
   const handler = async (request, response) => {
@@ -434,8 +438,8 @@ function attachBrowser(client, request, context) {
 /**
  * Write one buffered upstream response back to the browser.
  */
-function writeResponse(response, result) {
-  response.writeHead(result.status, copyHeaders(result.headers))
+function writeResponse(response, result, keepCookies = false) {
+  response.writeHead(result.status, copyHeaders(result.headers, keepCookies))
   response.end(result.body)
 }
 
@@ -446,6 +450,15 @@ function sendJson(response, envelope) {
   const body = Buffer.from(JSON.stringify(envelope))
   response.writeHead(200, { 'content-type': 'application/json', 'content-length': String(body.byteLength) })
   response.end(body)
+}
+
+/**
+ * Read the Remote call arguments from a client request envelope.
+ */
+function requestArgs(json) {
+  const payload = json?.payload
+  if (payload !== null && typeof payload === 'object' && payload.args !== undefined) return payload.args
+  return payload ?? {}
 }
 
 /**
