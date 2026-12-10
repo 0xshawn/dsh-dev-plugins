@@ -145,6 +145,7 @@ DSH_FEDERATION_CONFIG=/etc/dsh/federation.json node federation/index.js
 - `workspace/follow` 在每个上游各开一路，合并成一份 baseline 后逐条转发增量。这是远端 Workspace 能出现在同一个侧栏的原因。
 - `session/list` 跨上游合并。
 - `session/create` 按请求里的 `workspaceId` 找到所属上游。
+- `$events`（审批、用户提问、转发的 Agent 事件）在每个上游各开一路。浏览器只看到一个 ready 代；网关记住每个事件由哪个上游发起，并把回答送回那个上游。
 - 其余 `/api` 调用与会话流，按参数中已知的 id 找到所属上游；未知 id 回落 hub。
 - 非 API 请求（UI 外壳、插件 bundle、静态资源）走 hub。
 

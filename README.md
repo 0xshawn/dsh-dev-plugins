@@ -168,6 +168,9 @@ What it merges and routes, in this release:
   appear in the single sidebar.
 - `session/list` is merged across upstreams.
 - `session/create` follows the upstream that owns the requested `workspaceId`.
+- `$events` (approvals, user questions, forwarded Agent events) is opened on
+  every upstream. The browser sees one ready generation; the gateway remembers
+  which upstream asked for each event and returns the answer to it.
 - Every other `/api` call and every other mux stream goes to the upstream that
   owns an id in its arguments, falling back to the hub when no id is known yet.
 - Non-API requests (the UI shell, plugin bundles, assets) go to the hub.

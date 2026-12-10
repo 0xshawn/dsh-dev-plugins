@@ -22,8 +22,12 @@ Federation gateway: serve several dsh web processes through one origin.
   node over an SSH tunnel): the sidebar rendered the node's Workspaces and
   Session titles, and opening a node Session showed its history and usage
   footer. `session/*` calls for that Session went to the node.
+- Forwarded events now fan out: the gateway opens `$events` on every upstream,
+  shows the browser one ready generation, and rewrites `$events/result` back to
+  the generation that asked. Node approvals and user questions reach the UI.
 - Stopped forwarding `accept-encoding`: the gateway parses and merges JSON
   bodies, and a gzip answer made every merged list look empty.
+- A browser closing its mux no longer logs an upstream socket error.
 - Documented the topology, the merged and routed endpoints, and the limits that
   follow from speaking the wire protocol instead of patching dsh.
 

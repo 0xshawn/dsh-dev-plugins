@@ -39,6 +39,7 @@ async function startFakeDsh(options = {}) {
         response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'upstream-only=1; Path=/' })
         response.end(text)
       }
+      if (endpoint === '$events/result') return respond({ answered: true })
       if (endpoint === 'session/list') return respond({ items: sessions })
       if (endpoint === 'session/create') return respond({ sessionId: `${options.name ?? 'node'}-created` })
       return respond({ echo: endpoint, owner: options.name ?? 'node', args: envelope.args })
@@ -49,6 +50,27 @@ async function startFakeDsh(options = {}) {
     socket.on('message', (data) => {
       const frame = JSON.parse(data.toString('utf8'))
       if (frame.type !== 'open') return
+      if (frame.endpoint === '$events') {
+        socket.send(JSON.stringify({
+          type: 'item',
+          streamId: frame.streamId,
+          value: { type: 'ready', clientId: `${options.name ?? 'node'}-client`, host: { home: '/' } },
+        }))
+        if (options.waterfall !== undefined) {
+          socket.send(JSON.stringify({
+            type: 'item',
+            streamId: frame.streamId,
+            value: {
+              type: 'waterfall',
+              event: 'approval/request',
+              eventId: options.waterfall,
+              agentId: 'agent-1',
+              request: {},
+            },
+          }))
+        }
+        return
+      }
       if (frame.endpoint === 'workspace/follow') {
         socket.send(JSON.stringify({
           type: 'item',
@@ -266,3 +288,56 @@ test('upstream requests present the upstream authority and its own cookie', asyn
     await gateway.close(); await hub.close(); await node.close()
   }
 })
+
+test('forwarded events fan out and answers return to the asking upstream', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [], workspaces: [], waterfall: 'event-hub' })
+  const node = await startFakeDsh({ name: 'mac', sessions: [], workspaces: [], waterfall: 'event-mac' })
+  const gateway = await startGateway(hub, node)
+  try {
+    const frames = await collectFrame(base => base, gateway.url, {
+      type: 'open',
+      streamId: 'events-1',
+      endpoint: '$events',
+      payload: { args: {} },
+    }, frame => frame.value?.type === 'waterfall', 2)
+    const ready = frames.filter(frame => frame.value?.type === 'ready')
+    assert.equal(ready.length, 1, 'the browser sees one ready frame')
+    const waterfalls = frames.filter(frame => frame.value?.type === 'waterfall')
+    assert.deepEqual(waterfalls.map(frame => frame.value.eventId).sort(), ['event-hub', 'event-mac'])
+
+    const answerMac = await post(gateway.url, '$events/result', {
+      args: { clientId: ready[0].value.clientId, eventId: 'event-mac', outcome: { kind: 'next' } },
+    })
+    assert.equal(answerMac.result.ok, true)
+    const macAnswer = node.calls.find(call => call.endpoint === '$events/result')
+    assert.deepEqual(JSON.parse(macAnswer.body).payload.args.clientId, 'mac-client')
+
+    await post(gateway.url, '$events/result', {
+      args: { clientId: ready[0].value.clientId, eventId: 'event-hub', outcome: { kind: 'next' } },
+    })
+    const hubAnswer = hub.calls.find(call => call.endpoint === '$events/result')
+    assert.deepEqual(JSON.parse(hubAnswer.body).payload.args.clientId, 'hub-client')
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
+/** Collect frames until a predicate matched `count` times. */
+function collectFrame(_unused, base, open, until, count = 1) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`${base.replace('http', 'ws')}/api/remote.mux`)
+    const frames = []
+    const timer = setTimeout(() => { socket.close(); reject(new Error('stream timed out')) }, 3000)
+    socket.on('open', () => socket.send(JSON.stringify(open)))
+    socket.on('message', (data) => {
+      const frame = JSON.parse(data.toString('utf8'))
+      frames.push(frame)
+      if (frames.filter(until).length >= count) {
+        clearTimeout(timer)
+        socket.close()
+        resolve(frames)
+      }
+    })
+    socket.on('error', reject)
+  })
+}

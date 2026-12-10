@@ -74,8 +74,12 @@ Run these against the gateway, not against dsh directly:
    `session/list` runs before the stream opens.
 4. Creating a Session inside a node Workspace creates it on that node: the new
    Session id must not appear in the hub's own session directory.
-5. Approval and question cards from a node Session render and answer normally;
-   they travel on the same mux stream as the events.
+5. Approval and question cards from a node Session render and answer normally.
+   They arrive on the forwarded-event stream: the gateway opens `$events` on
+   every node and rewrites the answer back to the generation that asked. A card
+   that appears but does not resolve means the `$events/result` rewrite is
+   wrong; a card that never appears means the node's `$events` generation did
+   not open.
 
 Record which steps were run and what the result was. Installation and a
 successful `session/list` do not establish that a node Session streams.

@@ -24,6 +24,10 @@ const SESSION_LIST = 'session/list'
 const SESSION_CREATE = 'session/create'
 /** Stream merged across every upstream so one sidebar shows every node. */
 const WORKSPACE_FOLLOW = 'workspace/follow'
+/** Gateway-owned forwarded-event stream carrying approvals and user questions. */
+const EVENT_STREAM = '$events'
+/** Unary endpoint answering one forwarded event. */
+const EVENT_RESULT = '$events/result'
 
 /**
  * Start the gateway.
@@ -41,6 +45,8 @@ export function createFederationServer(config, logger = console) {
   const hub = upstreams.get(config.hub.id)
   /** Identifier to owning upstream id; learned from list and follow results. */
   const owner = new Map()
+  /** Forwarded-event id to the upstream generation that asked for it. */
+  const events = new Map()
 
   const remember = (id, upstreamId) => {
     if (typeof id === 'string' && id !== '') owner.set(id, upstreamId)
@@ -140,6 +146,30 @@ export function createFederationServer(config, logger = console) {
     return writeResponse(response, result, target.transparent)
   }
 
+  /**
+   * Answer one forwarded event on the upstream generation that asked for it.
+   *
+   * The browser answers with the client id of the generation it saw ready, but
+   * the asking upstream validates its own id; the gateway rewrites it and
+   * forwards the answer to that upstream.
+   */
+  const routeEventResult = async (request, response, body, json) => {
+    const args = requestArgs(json)
+    const generation = events.get(args?.eventId)
+    if (generation === undefined) return await forwardApi(request, response, body, json)
+    const rewritten = JSON.parse(body.toString('utf8'))
+    rewritten.payload = { ...rewritten.payload, args: { ...args, clientId: generation.clientId } }
+    const result = await generation.upstream.call({
+      method: request.method,
+      path: request.url,
+      headers: request.headers,
+      body: Buffer.from(JSON.stringify(rewritten)),
+    })
+    const envelope = parseJson(result.body)
+    if (envelope?.result?.ok === true) events.delete(args.eventId)
+    return writeResponse(response, result, generation.upstream.transparent)
+  }
+
   /** Forward one API call, choosing the upstream by owned ids in its args. */
   const forwardApi = async (request, response, body, json) => {
     const target = upstreamFor(requestArgs(json))
@@ -170,6 +200,7 @@ export function createFederationServer(config, logger = console) {
         const endpoint = path.slice(API_PREFIX.length).split('?', 1)[0]
         if (endpoint === SESSION_LIST) return await mergeSessionList(request, response, body, json)
         if (endpoint === SESSION_CREATE) return await routeSessionCreate(request, response, body, json)
+        if (endpoint === EVENT_RESULT) return await routeEventResult(request, response, body, json)
         return await forwardApi(request, response, body, json)
       }
       return await hub.pipe({
@@ -193,7 +224,14 @@ export function createFederationServer(config, logger = console) {
       return
     }
     wss.handleUpgrade(request, socket, head, (client) => {
-      attachBrowser(client, request, { upstreams, hub, upstreamFor, remember, ownerOf, logger, baselineTimeoutMs: config.baselineTimeoutMs })
+      attachBrowser(client, request, {
+        upstreams,
+        upstreamFor,
+        remember,
+        events,
+        logger,
+        baselineTimeoutMs: config.baselineTimeoutMs,
+      })
     })
   })
 
@@ -204,7 +242,7 @@ export function createFederationServer(config, logger = console) {
  * Bridge one browser mux socket to the upstream sockets it needs.
  */
 function attachBrowser(client, request, context) {
-  const { upstreams, upstreamFor, logger, baselineTimeoutMs } = context
+  const { upstreams, upstreamFor, events, logger, baselineTimeoutMs } = context
   /** streamId to the upstream handling a pass-through stream, or the fan-in state. */
   const streams = new Map()
   /** upstream id to its lazily opened socket. */
@@ -247,6 +285,9 @@ function attachBrowser(client, request, context) {
       }
     })
     socket.on('error', (error) => {
+      // A browser that closes its mux tears the upstream socket down; that is
+      // ordinary client churn, not a gateway fault.
+      if (client.readyState !== WebSocket.OPEN) return
       logger.warn?.(`dsh-federation: ${upstream.id} mux error: ${String(error?.message ?? error)}`)
     })
     try {
@@ -273,6 +314,31 @@ function attachBrowser(client, request, context) {
       if (!record.sent) emitBaseline(record)
     }, baselineTimeoutMs)
     record.timer.unref?.()
+  }
+
+  /**
+   * Subscribe the forwarded-event stream on every upstream.
+   *
+   * Approvals and user questions travel as Agent-scoped waterfalls on this
+   * stream, so a node's prompts reach the browser only when its own generation
+   * is open. The browser sees one ready frame and one id space; the gateway
+   * remembers which generation asked for each event so answers go back to it.
+   */
+  const openEvents = async (message) => {
+    const record = {
+      kind: 'events',
+      streamId: message.streamId,
+      ready: false,
+      buffered: [],
+      eventIds: new Set(),
+      nodes: new Map(),
+    }
+    streams.set(message.streamId, record)
+    const openAll = [...upstreams.values()].map(async (upstream) => {
+      const socket = await socketFor(upstream, request.headers)
+      socket.send(JSON.stringify(message))
+    })
+    await Promise.allSettled(openAll)
   }
 
   const emitBaseline = (record) => {
@@ -381,6 +447,33 @@ function attachBrowser(client, request, context) {
       if (value?.type === 'upsert') rememberWorkspaces([value.workspace], upstream.id)
     }
     const record = streams.get(frame?.streamId)
+    if (record?.kind === 'events') {
+      const value = frame?.value
+      if (value?.type === 'ready') {
+        record.nodes.set(upstream.id, value.clientId)
+        if (!record.ready) {
+          record.ready = true
+          send({ type: 'item', streamId: record.streamId, value })
+          for (const buffered of record.buffered.splice(0)) send(buffered)
+        }
+        return
+      }
+      if (value?.type === 'waterfall') {
+        record.eventIds.add(value.eventId)
+        events.set(value.eventId, { upstream, clientId: record.nodes.get(upstream.id) })
+      }
+      if (value?.type === 'cancel') {
+        record.eventIds.delete(value.eventId)
+        events.delete(value.eventId)
+      }
+      const item = { type: 'item', streamId: record.streamId, value }
+      if (!record.ready) {
+        record.buffered.push(item)
+        return
+      }
+      send(item)
+      return
+    }
     if (record?.kind === 'follow') {
       onFollowFrame(record, upstream.id, frame.value)
       return
@@ -394,6 +487,12 @@ function attachBrowser(client, request, context) {
       message = JSON.parse(data.toString('utf8'))
     } catch {
       client.close(1003, 'invalid frame')
+      return
+    }
+    if (message?.type === 'open' && message.endpoint === EVENT_STREAM) {
+      void openEvents(message).catch(error => {
+        logger.warn?.(`dsh-federation: $events failed: ${String(error?.message ?? error)}`)
+      })
       return
     }
     if (message?.type === 'open' && message.endpoint === WORKSPACE_FOLLOW) {
@@ -413,6 +512,17 @@ function attachBrowser(client, request, context) {
     }
     const record = streams.get(message?.streamId)
     if (record === undefined) return
+    if (record.kind === 'events') {
+      if (message.type === 'cancel' || message.type === 'end') {
+        for (const upstream of upstreams.values()) {
+          const socket = sockets.get(upstream.id)
+          if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'end', streamId: message.streamId }))
+        }
+        for (const eventId of record.eventIds) events.delete(eventId)
+        streams.delete(message.streamId)
+      }
+      return
+    }
     if (record.kind === 'follow') {
       if (message.type === 'cancel' || message.type === 'end') {
         for (const upstream of upstreams.values()) {
