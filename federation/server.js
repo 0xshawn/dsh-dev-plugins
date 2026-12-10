@@ -270,7 +270,7 @@ export function createFederationServer(config, logger = console) {
       method: request.method,
       path: request.url,
       headers: request.headers,
-      body: rewriteArgs(json, { path: real ?? '/' }),
+      body: rewriteArgs(json, { ...args, path: real ?? '/' }),
     })
     const envelope = parseJson(forwarded.body)
     if (envelope?.result?.ok === true && typeof envelope.result.value === 'string') {

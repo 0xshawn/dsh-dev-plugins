@@ -57,6 +57,9 @@ async function startFakeDsh(options = {}) {
           truncated: false,
         })
       }
+      if (endpoint === 'directoryPicker/createDirectory') {
+        return respond(`${envelope.payload?.args?.path ?? ''}/${envelope.payload?.args?.name ?? ''}`)
+      }
       if (endpoint === 'workspace/create') {
         return respond({ workspace: { workspaceId: `${options.name ?? 'node'}-ws`, path: envelope.payload?.args?.request?.path ?? '' } })
       }
@@ -474,6 +477,22 @@ test('a machine path is stripped for the node and prefixed on the way back', asy
     assert.equal(created.result.value.workspace.workspaceId, 'mac-ws')
     const createCall = node.calls.find(call => call.endpoint === 'workspace/create')
     assert.equal(JSON.parse(createCall.body).payload.args.request.path, '/Users/shawn/code')
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
+test('creating a directory keeps the name and prefixes the answer', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [], workspaces: [] })
+  const node = await startFakeDsh({ name: 'mac', sessions: [], workspaces: [] })
+  const gateway = await startGateway(hub, node)
+  try {
+    const created = await post(gateway.url, 'directoryPicker/createDirectory', {
+      args: { path: '/@node/mac/Users/shawn/code', name: 'new-dir' },
+    })
+    assert.equal(created.result.value, '/@node/mac/Users/shawn/code/new-dir')
+    const call = node.calls.find(entry => entry.endpoint === 'directoryPicker/createDirectory')
+    assert.deepEqual(JSON.parse(call.body).payload.args, { path: '/Users/shawn/code', name: 'new-dir' })
   } finally {
     await gateway.close(); await hub.close(); await node.close()
   }
