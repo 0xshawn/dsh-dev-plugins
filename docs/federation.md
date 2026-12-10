@@ -59,6 +59,16 @@ Keep the file mode `0600` when it holds a node token, and do not commit it.
   `node <profile>/node_modules/dsh-dev-plugins/federation/index.js` with
   `DSH_FEDERATION_CONFIG` in the environment.
 
+## Adding a Workspace on another machine
+
+The add-workspace dialog lists the filesystem of whichever machine the
+`dsh-fed-node` cookie names, because directory listings carry paths rather than
+ids. Open `https://<hub>/federation`, choose a node, and the following
+`directoryPicker/list`, `directoryPicker/createDirectory`, and
+`workspace/create` calls go there; `workspace/create` then makes the Workspace on
+that machine and the merged sidebar picks it up on the next follow frame.
+Without the cookie those calls stay on the hub.
+
 ## Version lock
 
 The gateway speaks one wire contract: the dsh 0.2.x Remote envelope on

@@ -47,6 +47,7 @@ async function startFakeDsh(options = {}) {
         response.end(text)
       }
       if (endpoint === '$events/result') return respond({ answered: true })
+      if (endpoint === 'directoryPicker/list') return respond({ path: '/', entries: [{ name: options.name ?? 'node' }] })
       if (endpoint === 'session/list') return respond({ items: sessions })
       if (endpoint === 'session/create') return respond({ sessionId: `${options.name ?? 'node'}-created` })
       return respond({ echo: endpoint, owner: options.name ?? 'node', args: envelope.args })
@@ -387,4 +388,45 @@ test('protocol mode defaults to strict and rejects an unknown value', () => {
     () => normalizeConfig({ hub: { baseUrl: 'http://127.0.0.1:1' }, protocol: 'loose' }),
     /protocol must be/,
   )
+})
+
+test('machine-scoped calls follow the routing cookie', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [], workspaces: [] })
+  const node = await startFakeDsh({ name: 'mac', sessions: [], workspaces: [] })
+  const gateway = await startGateway(hub, node)
+  try {
+    const scoped = async (cookie) => {
+      const response = await fetch(`${gateway.url}/api/directoryPicker/list`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(cookie === undefined ? {} : { cookie }) },
+        body: JSON.stringify({ type: 'client-request', rpcId: 'd1', method: 'directoryPicker/list', payload: { args: { path: '/' } } }),
+      })
+      return await response.json()
+    }
+    assert.equal((await scoped(undefined)).result.value.entries[0].name, 'hub')
+    assert.equal((await scoped('dsh-fed-node=mac')).result.value.entries[0].name, 'mac')
+    assert.equal(hub.calls.filter(call => call.endpoint === 'directoryPicker/list').length, 1)
+    assert.equal(node.calls.filter(call => call.endpoint === 'directoryPicker/list').length, 1)
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
+test('the selector page lists nodes and stores the choice', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [], workspaces: [] })
+  const node = await startFakeDsh({ name: 'mac', sessions: [], workspaces: [] })
+  const gateway = await startGateway(hub, node)
+  try {
+    const page = await fetch(`${gateway.url}/federation`)
+    const html = await page.text()
+    assert.equal(page.status, 200)
+    assert.match(html, />hub</)
+    assert.match(html, />mac</)
+
+    const choose = await fetch(`${gateway.url}/federation?node=mac`, { redirect: 'manual' })
+    assert.equal(choose.status, 303)
+    assert.match(choose.headers.get('set-cookie') ?? '', /dsh-fed-node=mac/)
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
 })

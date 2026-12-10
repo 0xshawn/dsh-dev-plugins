@@ -148,6 +148,7 @@ DSH_FEDERATION_CONFIG=/etc/dsh/federation.json node federation/index.js
 - `$events`（审批、用户提问、转发的 Agent 事件）在每个上游各开一路。浏览器只看到一个 ready 代；网关记住每个事件由哪个上游发起，并把回答送回那个上游。
 - 其余 `/api` 调用与会话流，按参数中已知的 id 找到所属上游；未知 id 回落 hub。
 - 非 API 请求（UI 外壳、插件 bundle、静态资源）走 hub。
+- 目录浏览与新建工作区带的是文件系统路径而不是 id，所以用网关上的 `/federation` 选择这些调用发往哪台机器：选择写进 `dsh-fed-node` Cookie，作用于 `directoryPicker/list`、`directoryPicker/createDirectory`、`workspace/create`，直到再次更改。
 
 限制都来自“说协议、不打补丁”这一点：
 

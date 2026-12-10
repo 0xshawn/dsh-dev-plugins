@@ -28,6 +28,10 @@ const WORKSPACE_FOLLOW = 'workspace/follow'
 const EVENT_STREAM = '$events'
 /** Unary endpoint answering one forwarded event. */
 const EVENT_RESULT = '$events/result'
+/** Endpoints whose arguments name a machine path instead of an owned id. */
+const MACHINE_SCOPED = new Set(['directoryPicker/list', 'directoryPicker/createDirectory', 'workspace/create'])
+/** Browser cookie naming the upstream that machine-scoped calls go to. */
+const NODE_COOKIE = 'dsh-fed-node'
 
 /**
  * Start the gateway.
@@ -170,6 +174,60 @@ export function createFederationServer(config, logger = console) {
     return writeResponse(response, result, generation.upstream.transparent)
   }
 
+  /**
+   * The upstream a machine-scoped call should reach, from the routing cookie.
+   *
+   * Directory browsing and workspace creation carry paths, not ids: the id map
+   * cannot route them, so the browser states the machine once and the cookie
+   * carries it for those calls.
+   */
+  const machineUpstream = (request) => {
+    const id = cookieValue(request.headers.cookie, NODE_COOKIE)
+    if (id === undefined || id === '' || id === config.hub.id) return { upstream: hub }
+    const upstream = upstreams.get(id)
+    return upstream === undefined ? { upstream: hub } : { upstream }
+  }
+
+  /** Forward one machine-scoped call to the selected upstream. */
+  const forwardMachineScoped = async (request, response, body) => {
+    const { upstream } = machineUpstream(request)
+    const result = await upstream.call({
+      method: request.method,
+      path: request.url,
+      headers: request.headers,
+      body,
+    })
+    return writeResponse(response, result, upstream.transparent)
+  }
+
+  /** Serve the machine selector: `GET /federation` and `?node=<id>`. */
+  const serveFederation = (request, response) => {
+    const url = new URL(request.url, 'http://federation.local')
+    const selected = url.searchParams.get('node')
+    if (selected !== null) {
+      const known = selected === config.hub.id || upstreams.has(selected)
+      const cookie = known
+        ? `${NODE_COOKIE}=${encodeURIComponent(selected)}; Path=/; SameSite=Strict; Max-Age=2592000`
+        : `${NODE_COOKIE}=; Path=/; SameSite=Strict; Max-Age=0`
+      response.writeHead(303, { location: '/', 'set-cookie': cookie })
+      response.end()
+      return
+    }
+    const current = cookieValue(request.headers.cookie, NODE_COOKIE) ?? config.hub.id
+    const rows = [{ id: config.hub.id, label: config.hub.label }, ...config.nodes]
+      .map(node => `<li><a href="/federation?node=${encodeURIComponent(node.id)}">${escapeHtml(node.label)}</a> <code>${escapeHtml(node.id)}</code>${node.id === current ? ' <strong>← 当前</strong>' : ''}</li>`)
+      .join('\n')
+    const html = `<!doctype html><html lang="zh"><meta charset="utf-8"><title>联合节点</title>
+<body style="font-family:system-ui;max-width:36rem;margin:3rem auto;line-height:1.6">
+<h1>添加工作区使用的节点</h1>
+<p>选择后，目录浏览与新建工作区都发给该节点；已经存在的会话不受影响。</p>
+<ul>${rows}</ul>
+<p><a href="/">返回</a></p></body></html>`
+    const body = Buffer.from(html)
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': String(body.byteLength) })
+    response.end(body)
+  }
+
   /** Forward one API call, choosing the upstream by owned ids in its args. */
   const forwardApi = async (request, response, body, json) => {
     const target = upstreamFor(requestArgs(json))
@@ -190,6 +248,12 @@ export function createFederationServer(config, logger = console) {
   const handler = async (request, response) => {
     try {
       const path = request.url ?? '/'
+      if (path === '/federation' || path.startsWith('/federation?')) {
+        if (request.method === 'GET') return serveFederation(request, response)
+        response.writeHead(405)
+        response.end('method not allowed')
+        return
+      }
       if (path.startsWith(MUX_PATH)) {
         response.writeHead(400)
         response.end('websocket expected')
@@ -201,6 +265,7 @@ export function createFederationServer(config, logger = console) {
         if (endpoint === SESSION_LIST) return await mergeSessionList(request, response, body, json)
         if (endpoint === SESSION_CREATE) return await routeSessionCreate(request, response, body, json)
         if (endpoint === EVENT_RESULT) return await routeEventResult(request, response, body, json)
+        if (MACHINE_SCOPED.has(endpoint)) return await forwardMachineScoped(request, response, body)
         return await forwardApi(request, response, body, json)
       }
       return await hub.pipe({
@@ -582,6 +647,25 @@ function parseJson(body) {
   } catch {
     return undefined
   }
+}
+
+/**
+ * Read one cookie value from a Cookie header.
+ */
+function cookieValue(header, name) {
+  if (typeof header !== 'string') return undefined
+  for (const segment of header.split(';')) {
+    const at = segment.indexOf('=')
+    if (at === -1) continue
+    if (segment.slice(0, at).trim() !== name) continue
+    return decodeURIComponent(segment.slice(at + 1).trim())
+  }
+  return undefined
+}
+
+/** Escape text for the selector HTML. */
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch])
 }
 
 /**
