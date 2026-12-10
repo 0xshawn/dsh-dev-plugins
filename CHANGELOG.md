@@ -18,6 +18,12 @@ Federation gateway: serve several dsh web processes through one origin.
   merged `workspace/follow` baseline returned 33 workspaces against 18, and
   `session/state` plus `session/page` for a node Session succeeded through the
   gateway while the hub answered `session/not-found`.
+- Browser check through a host-preserving local proxy (macOS hub plus the dev
+  node over an SSH tunnel): the sidebar rendered the node's Workspaces and
+  Session titles, and opening a node Session showed its history and usage
+  footer. `session/*` calls for that Session went to the node.
+- Stopped forwarding `accept-encoding`: the gateway parses and merges JSON
+  bodies, and a gzip answer made every merged list look empty.
 - Documented the topology, the merged and routed endpoints, and the limits that
   follow from speaking the wire protocol instead of patching dsh.
 

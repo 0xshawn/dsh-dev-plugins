@@ -11,7 +11,17 @@ import WebSocket from 'ws'
 const DROP_RESPONSE_HEADERS = new Set(['connection', 'content-length', 'keep-alive', 'transfer-encoding', 'set-cookie'])
 
 /** Request headers the gateway rewrites or must not forward verbatim. */
-const DROP_REQUEST_HEADERS = new Set(['connection', 'content-length', 'cookie', 'host', 'origin', 'upgrade'])
+// `accept-encoding` stays out: the gateway parses and merges JSON bodies, so an
+// upstream must answer in plain text rather than gzip.
+const DROP_REQUEST_HEADERS = new Set([
+  'accept-encoding',
+  'connection',
+  'content-length',
+  'cookie',
+  'host',
+  'origin',
+  'upgrade',
+])
 
 /**
  * One configured upstream.
