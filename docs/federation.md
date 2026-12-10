@@ -69,6 +69,29 @@ shape. That is the only version check that does not require importing dsh; keep
 `dsh-release.env` and this bundle pinned together and the probe reports drift
 before Caddy can route traffic to a broken gateway.
 
+## Approval check, without touching a real Session
+
+The approved escalation path can be exercised on a throwaway node instead of a
+user's Session:
+
+1. Start a second dsh with its own `DSH_HOME` (copy `.credentials.yaml` and a
+   profile patch whose `permission` row defaults to `workspace-write`), on its
+   own port with its own launch token.
+2. Create a throwaway workspace on it, then point a local gateway at it as a
+   node and at an existing instance as the hub.
+3. Open `$events` through the gateway, create a Session in that workspace, and
+   prompt it to run `bash` with `sandbox_permissions: "danger-full-access"`
+   for a command that writes outside the workspace.
+4. The approval waterfall must arrive on the browser-visible stream; answer it
+   with `{"clientId": <ready clientId>, "eventId": <waterfall eventId>,
+   "outcome": {"kind": "result", "value": "allowed-once"}}` against
+   `/api/$events/result`. The command then runs and its target file appears.
+
+A run of this procedure returned `waterfallAnswered: true, fileSeen: true` with
+the gateway log showing the answer forwarded to the node generation. Start the
+gateway with `DSH_FEDERATION_DEBUG=1` to log ready frames, waterfall ownership,
+and answer routing while checking it.
+
 ## Verification
 
 Run these against the gateway, not against dsh directly:

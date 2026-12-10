@@ -30,6 +30,9 @@ Federation gateway: serve several dsh web processes through one origin.
 - A browser closing its mux no longer logs an upstream socket error.
 - Startup protocol lock: each upstream is probed with `session/list`, and
   `"protocol": "strict"` (the default) refuses to serve a drifted envelope.
+- Verified node approvals end to end against a throwaway node: the waterfall
+  reached a client connected to the hub origin, the answer was rewritten to the
+  asking generation, and the escalated command ran.
 - Documented the topology, the merged and routed endpoints, and the limits that
   follow from speaking the wire protocol instead of patching dsh.
 
