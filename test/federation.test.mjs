@@ -373,6 +373,14 @@ test('the protocol probe refuses a drifted envelope', async () => {
   }
 })
 
+test('a transparent upstream without a token is skipped, not failed', async () => {
+  const upstream = new Upstream({ id: 'hub', label: 'hub', baseUrl: 'http://127.0.0.1:1', token: '' })
+  upstream.transparent = true
+  const probe = await probeProtocol(upstream)
+  assert.equal(probe.ok, true)
+  assert.equal(probe.skipped, true)
+})
+
 test('protocol mode defaults to strict and rejects an unknown value', () => {
   assert.equal(normalizeConfig({ hub: { baseUrl: 'http://127.0.0.1:1' } }).protocol, 'strict')
   assert.throws(

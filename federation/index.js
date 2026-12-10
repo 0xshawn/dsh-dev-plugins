@@ -36,6 +36,10 @@ export async function main(env = process.env) {
   const probes = await probeAll(upstreams)
   const drifted = probes.filter(entry => !entry.ok)
   for (const entry of probes) {
+    if (entry.skipped === true) {
+      console.log(`dsh-federation: ${entry.id} probe skipped: ${entry.reason}`)
+      continue
+    }
     const detail = entry.ok
       ? `${String(entry.items)} sessions`
       : entry.reason

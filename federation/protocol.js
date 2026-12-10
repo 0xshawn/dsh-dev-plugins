@@ -24,6 +24,11 @@ const PROBE_REQUEST = {
  * @returns `{ ok: true, items }` or `{ ok: false, reason }`.
  */
 export async function probeProtocol(upstream) {
+  // A transparent upstream answers with the browser's credentials, which the
+  // gateway does not hold: probing it would only produce a 401.
+  if (upstream.transparent) {
+    return { ok: true, skipped: true, reason: 'forwards browser credentials' }
+  }
   let result
   try {
     result = await upstream.call({
