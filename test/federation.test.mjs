@@ -47,7 +47,19 @@ async function startFakeDsh(options = {}) {
         response.end(text)
       }
       if (endpoint === '$events/result') return respond({ answered: true })
-      if (endpoint === 'directoryPicker/list') return respond({ path: '/', entries: [{ name: options.name ?? 'node' }] })
+      if (endpoint === 'directoryPicker/list') {
+        const requested = envelope.payload?.args?.path ?? '/home'
+        return respond({
+          path: requested,
+          home: '/home',
+          crumbs: [{ name: '/', path: '/', hidden: false }],
+          entries: [{ name: options.name ?? 'node', path: `${requested}/child`, hidden: false }],
+          truncated: false,
+        })
+      }
+      if (endpoint === 'workspace/create') {
+        return respond({ workspace: { workspaceId: `${options.name ?? 'node'}-ws`, path: envelope.payload?.args?.request?.path ?? '' } })
+      }
       if (endpoint === 'session/list') return respond({ items: sessions })
       if (endpoint === 'session/create') return respond({ sessionId: `${options.name ?? 'node'}-created` })
       return respond({ echo: endpoint, owner: options.name ?? 'node', args: envelope.args })
@@ -426,6 +438,42 @@ test('the selector page lists nodes and stores the choice', async () => {
     const choose = await fetch(`${gateway.url}/federation?node=mac`, { redirect: 'manual' })
     assert.equal(choose.status, 303)
     assert.match(choose.headers.get('set-cookie') ?? '', /dsh-fed-node=mac/)
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
+test('directory browsing starts with the machine list', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [], workspaces: [] })
+  const node = await startFakeDsh({ name: 'mac', sessions: [], workspaces: [] })
+  const gateway = await startGateway(hub, node)
+  try {
+    const listed = await post(gateway.url, 'directoryPicker/list', { args: {} })
+    assert.equal(listed.result.ok, true)
+    assert.deepEqual(listed.result.value.entries.map(entry => entry.path), ['/@node/hub', '/@node/mac'])
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
+test('a machine path is stripped for the node and prefixed on the way back', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [], workspaces: [] })
+  const node = await startFakeDsh({ name: 'mac', sessions: [], workspaces: [] })
+  const gateway = await startGateway(hub, node)
+  try {
+    const listed = await post(gateway.url, 'directoryPicker/list', { args: { path: '/@node/mac/Users/shawn' } })
+    assert.equal(listed.result.value.path, '/@node/mac/Users/shawn')
+    assert.equal(listed.result.value.entries[0].path, '/@node/mac/Users/shawn/child')
+    assert.deepEqual(listed.result.value.crumbs[0], { name: 'mac', path: '/@node/mac', hidden: false })
+    const nodeCall = node.calls.find(call => call.endpoint === 'directoryPicker/list')
+    assert.equal(JSON.parse(nodeCall.body).payload.args.path, '/Users/shawn')
+
+    const created = await post(gateway.url, 'workspace/create', {
+      args: { request: { path: '/@node/mac/Users/shawn/code' } },
+    })
+    assert.equal(created.result.value.workspace.workspaceId, 'mac-ws')
+    const createCall = node.calls.find(call => call.endpoint === 'workspace/create')
+    assert.equal(JSON.parse(createCall.body).payload.args.request.path, '/Users/shawn/code')
   } finally {
     await gateway.close(); await hub.close(); await node.close()
   }

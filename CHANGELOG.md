@@ -30,9 +30,10 @@ Federation gateway: serve several dsh web processes through one origin.
 - A browser closing its mux no longer logs an upstream socket error.
 - Startup protocol lock: each upstream is probed with `session/list`, and
   `"protocol": "strict"` (the default) refuses to serve a drifted envelope.
-- Selecting the machine for new Workspaces: the gateway serves `/federation`,
-  stores the choice in the `dsh-fed-node` cookie, and routes directory listing,
-  directory creation, and workspace creation accordingly.
+- Selecting the machine for new Workspaces: directory browsing starts with the
+  machine list, then browses that node under a `/@node/<id>` prefix that routing
+  strips and answers restore. `/federation` plus the `dsh-fed-node` cookie
+  remains for absolute paths typed without the prefix.
 - Verified node approvals end to end against a throwaway node: the waterfall
   reached a client connected to the hub origin, the answer was rewritten to the
   asking generation, and the escalated command ran.

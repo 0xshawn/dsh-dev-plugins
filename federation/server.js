@@ -32,6 +32,8 @@ const EVENT_RESULT = '$events/result'
 const MACHINE_SCOPED = new Set(['directoryPicker/list', 'directoryPicker/createDirectory', 'workspace/create'])
 /** Browser cookie naming the upstream that machine-scoped calls go to. */
 const NODE_COOKIE = 'dsh-fed-node'
+/** Virtual root that lists the machines before any real directory. */
+const NODE_ROOT = '/@node/'
 
 /**
  * Start the gateway.
@@ -200,6 +202,95 @@ export function createFederationServer(config, logger = console) {
     return writeResponse(response, result, upstream.transparent)
   }
 
+  /** Split a virtual `/@node/<id>` path into its upstream and real path. */
+  const splitNodePath = (path) => {
+    if (typeof path !== 'string' || !path.startsWith(NODE_ROOT)) return undefined
+    const rest = path.slice(NODE_ROOT.length)
+    const slash = rest.indexOf('/')
+    const id = slash === -1 ? rest : rest.slice(0, slash)
+    const upstream = upstreams.get(id)
+    if (upstream === undefined) return undefined
+    const real = slash === -1 ? undefined : rest.slice(slash)
+    return { upstream, real }
+  }
+
+  /** Rewrite one upstream listing so every path stays under the node root. */
+  const prefixListing = (listing, prefix, label) => {
+    const prefixed = path => path === '/' ? prefix : prefix + path
+    return {
+      ...listing,
+      path: prefixed(listing.path),
+      home: prefixed(listing.home),
+      crumbs: [{ name: label, path: prefix, hidden: false }, ...listing.crumbs.map(crumb => ({ ...crumb, path: prefixed(crumb.path) }))],
+      entries: listing.entries.map(entry => ({ ...entry, path: prefix + entry.path })),
+    }
+  }
+
+  /**
+   * Serve directory browsing with a machine step in front of real directories.
+   *
+   * The add-workspace dialog opens with an undefined path; that request answers
+   * the machine list instead of the hub's home, so the user picks a node before
+   * choosing a directory. Later listings carry the `/@node/<id>` prefix, which
+   * this handler strips before forwarding and restores on the way back.
+   */
+  const forwardDirectoryList = async (request, response, body, json) => {
+    const path = requestArgs(json).path
+    if (path === undefined || path === null || path === '') {
+      const entries = [{ id: config.hub.id, label: config.hub.label }, ...config.nodes]
+        .map(node => ({ name: node.label, path: `${NODE_ROOT}${node.id}`, hidden: false }))
+      return respondValue(response, json, { path: '/', home: '/', crumbs: [], entries, truncated: false })
+    }
+    const virtual = splitNodePath(path)
+    if (virtual === undefined) {
+      const upstream = machineUpstream(request).upstream
+      const result = await upstream.call({ method: request.method, path: request.url, headers: request.headers, body: rewriteArgs(json, { path }) })
+      return writeResponse(response, result, upstream.transparent)
+    }
+    const { upstream, real } = virtual
+    const forwarded = await upstream.call({
+      method: request.method,
+      path: request.url,
+      headers: request.headers,
+      body: rewriteArgs(json, real === undefined ? {} : { path: real }),
+    })
+    const envelope = parseJson(forwarded.body)
+    if (envelope?.result?.ok !== true) return writeResponse(response, forwarded, upstream.transparent)
+    envelope.result.value = prefixListing(envelope.result.value, `${NODE_ROOT}${upstream.id}`, upstream.label)
+    return writeJson(response, envelope, forwarded.status)
+  }
+
+  /** Forward a directory creation under the selected machine. */
+  const forwardCreateDirectory = async (request, response, body, json) => {
+    const args = requestArgs(json)
+    const virtual = splitNodePath(args.path)
+    if (virtual === undefined) return await forwardMachineScoped(request, response, body)
+    const { upstream, real } = virtual
+    const forwarded = await upstream.call({
+      method: request.method,
+      path: request.url,
+      headers: request.headers,
+      body: rewriteArgs(json, { path: real ?? '/' }),
+    })
+    const envelope = parseJson(forwarded.body)
+    if (envelope?.result?.ok === true && typeof envelope.result.value === 'string') {
+      envelope.result.value = `${NODE_ROOT}${upstream.id}${envelope.result.value}`
+      return writeJson(response, envelope, forwarded.status)
+    }
+    return writeResponse(response, forwarded, upstream.transparent)
+  }
+
+  /** Create a workspace on the machine named by the virtual path. */
+  const forwardWorkspaceCreate = async (request, response, body, json) => {
+    const virtual = splitNodePath(requestArgs(json).request?.path)
+    if (virtual === undefined || virtual.real === undefined) {
+      return await forwardMachineScoped(request, response, body)
+    }
+    const rewritten = rewriteArgs(json, { request: { ...requestArgs(json).request, path: virtual.real } })
+    const result = await virtual.upstream.call({ method: request.method, path: request.url, headers: request.headers, body: rewritten })
+    return writeResponse(response, result, virtual.upstream.transparent)
+  }
+
   /** Serve the machine selector: `GET /federation` and `?node=<id>`. */
   const serveFederation = (request, response) => {
     const url = new URL(request.url, 'http://federation.local')
@@ -265,6 +356,9 @@ export function createFederationServer(config, logger = console) {
         if (endpoint === SESSION_LIST) return await mergeSessionList(request, response, body, json)
         if (endpoint === SESSION_CREATE) return await routeSessionCreate(request, response, body, json)
         if (endpoint === EVENT_RESULT) return await routeEventResult(request, response, body, json)
+        if (endpoint === 'directoryPicker/list') return await forwardDirectoryList(request, response, body, json)
+        if (endpoint === 'directoryPicker/createDirectory') return await forwardCreateDirectory(request, response, body, json)
+        if (endpoint === 'workspace/create') return await forwardWorkspaceCreate(request, response, body, json)
         if (MACHINE_SCOPED.has(endpoint)) return await forwardMachineScoped(request, response, body)
         return await forwardApi(request, response, body, json)
       }
@@ -647,6 +741,29 @@ function parseJson(body) {
   } catch {
     return undefined
   }
+}
+
+/** Re-serialize one client request with replaced arguments. */
+function rewriteArgs(json, args) {
+  const rewritten = JSON.parse(JSON.stringify(json))
+  rewritten.payload = { ...rewritten.payload, args }
+  return Buffer.from(JSON.stringify(rewritten))
+}
+
+/** Answer one success envelope for a client request. */
+function respondValue(response, json, value) {
+  return writeJson(response, {
+    type: 'server-response',
+    rpcId: json?.rpcId ?? '',
+    result: { ok: true, value },
+  })
+}
+
+/** Write one JSON envelope with the given status. */
+function writeJson(response, value, status = 200, headers = {}) {
+  const body = Buffer.from(JSON.stringify(value))
+  response.writeHead(status, { 'content-type': 'application/json', 'content-length': String(body.byteLength), ...headers })
+  response.end(body)
 }
 
 /**

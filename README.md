@@ -174,11 +174,12 @@ What it merges and routes, in this release:
 - Every other `/api` call and every other mux stream goes to the upstream that
   owns an id in its arguments, falling back to the hub when no id is known yet.
 - Non-API requests (the UI shell, plugin bundles, assets) go to the hub.
-- Directory browsing and workspace creation carry a filesystem path rather than
-  an id, so `/federation` on the gateway picks the machine those calls use: the
-  choice lands in the `dsh-fed-node` cookie and applies to
-  `directoryPicker/list`, `directoryPicker/createDirectory`, and
-  `workspace/create` until changed.
+- Directory browsing starts with the machines: an add-workspace dialog lists
+  `dev` and `macOS` first, then opens that machine's real directories under a
+  `/@node/<id>` path prefix. The prefix is stripped before forwarding and
+  restored in the answer, so `workspace/create` lands on the machine the user
+  picked. `/federation` still sets a `dsh-fed-node` cookie for absolute paths
+  typed without the prefix.
 
 Limitations, all consequences of speaking the wire protocol instead of
 patching dsh:

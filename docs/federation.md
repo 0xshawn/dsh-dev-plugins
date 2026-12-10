@@ -61,13 +61,16 @@ Keep the file mode `0600` when it holds a node token, and do not commit it.
 
 ## Adding a Workspace on another machine
 
-The add-workspace dialog lists the filesystem of whichever machine the
-`dsh-fed-node` cookie names, because directory listings carry paths rather than
-ids. Open `https://<hub>/federation`, choose a node, and the following
-`directoryPicker/list`, `directoryPicker/createDirectory`, and
-`workspace/create` calls go there; `workspace/create` then makes the Workspace on
-that machine and the merged sidebar picks it up on the next follow frame.
-Without the cookie those calls stay on the hub.
+Directory listings carry paths rather than ids, so the gateway puts the machines
+in front of the filesystem: an add-workspace dialog that opens without a path
+receives the node list, and every later listing carries a `/@node/<id>` prefix.
+The gateway strips the prefix before forwarding to that node, restores it in the
+answer, and routes `workspace/create` by the same prefix, so a Workspace is
+created on the machine the user picked and the merged sidebar picks it up on the
+next follow frame.
+
+`/federation` still sets a `dsh-fed-node` cookie, which routes absolute paths a
+user types without the prefix; it is a fallback, not the normal flow.
 
 ## Version lock
 
