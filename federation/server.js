@@ -285,10 +285,12 @@ function attachBrowser(client, request, context) {
       }
     })
     socket.on('error', (error) => {
-      // A browser that closes its mux tears the upstream socket down; that is
-      // ordinary client churn, not a gateway fault.
+      // A browser that closes its mux, or an upstream that restarts under us,
+      // tears the socket down; reconnection is ordinary churn, not a fault.
+      const message = String(error?.message ?? error)
       if (client.readyState !== WebSocket.OPEN) return
-      logger.warn?.(`dsh-federation: ${upstream.id} mux error: ${String(error?.message ?? error)}`)
+      if (/socket hang up|ECONNRESET|ECONNREFUSED/.test(message)) return
+      logger.warn?.(`dsh-federation: ${upstream.id} mux error: ${message}`)
     })
     try {
       const ready = await opened

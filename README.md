@@ -561,6 +561,12 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 
 ## Compatibility
 
+### Compatibility
+
+Tested against dsh `0.2.2-rc.4` on Linux and macOS, the release the deployment
+pins. The gateway speaks the `0.2.x` Remote envelope and refuses to start on a
+drifted upstream (see the version lock in the federation section).
+
 - The recent-output-speed pill and its dialog row were checked against dsh
   `0.2.2-rc.4` (the version pinned by `hapi-deployment`) in the live Web UI; the
   slot registration and switch wiring are covered by `npm test`.
