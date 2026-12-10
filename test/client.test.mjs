@@ -290,19 +290,28 @@ test('a raw parentSessionId row and removed sessions are skipped', async () => {
   assert.deepEqual(sent, [])
 })
 
-test('a new pending question emits an input notification', async () => {
+test('a new pending question emits an unpinned input notification', async () => {
   const client = await loadClientBundle()
-  const sent = []
-  const sessions = { s1: row('Review plan') }
-  const previous = new Map([['s1', { running: true, pendingInteraction: undefined }]])
-  const next = new Map([['s1', {
-    running: true,
-    pendingInteraction: { key: 'question-1', kind: 'question', sessionId: 's1' },
-  }]])
-  client.__test.handleStatusChange(previous, next, sessionContext(sessions), (message) => sent.push(message))
-  assert.equal(sent.length, 1)
-  assert.match(sent[0].title, /Input needed: Review plan/u)
-  assert.equal(sent[0].requireInteraction, true)
+  FakeNotification.reset('granted')
+  const browser = installBrowser()
+  const fixture = fakeContext({ s1: row('Review plan') })
+  try {
+    client.apply(fixture.ctx)
+    fixture.push(new Map([['s1', { running: true, pendingInteraction: undefined }]]))
+    fixture.push(new Map([['s1', {
+      running: true,
+      pendingInteraction: { key: 'question-1', kind: 'question', sessionId: 's1' },
+    }]]))
+    assert.equal(FakeNotification.sent.length, 1)
+    assert.match(FakeNotification.sent[0].title, /Input needed: Review plan/u)
+    // A pinned notification takes macOS's out-of-process alert path, whose
+    // click races the browser activation and swallows the first page click.
+    assert.equal('requireInteraction' in FakeNotification.sent[0].options, false)
+  } finally {
+    FakeNotification.reset('granted')
+    fixture.ctx.disposers.forEach((dispose) => dispose?.())
+    browser.restore()
+  }
 })
 
 test('an approval notification names the tool and is not repeated for the same request', async () => {
@@ -375,7 +384,7 @@ test('announce respects the browser permission', async () => {
   }
 })
 
-test('a notification click focuses the tab and opens its session', async () => {
+test('a notification click opens its session without refocusing the window', async () => {
   const client = await loadClientBundle()
   FakeNotification.reset('granted')
   const browser = installBrowser({ visibilityState: 'hidden' })
@@ -397,8 +406,9 @@ test('a notification click focuses the tab and opens its session', async () => {
       mainSession: false,
     })
     assert.ok(notification)
+    assert.equal('requireInteraction' in notification.options, false)
     notification.onclick()
-    assert.equal(focused, true)
+    assert.equal(focused, false)
     assert.deepEqual(opened, ['s1'])
     assert.equal(notification.closed, true)
   } finally {
@@ -482,6 +492,7 @@ test('apply forwards api-session/error into a failure notification', async (t) =
     assert.equal(FakeNotification.sent.length, 1)
     assert.match(FakeNotification.sent[0].title, /Task failed: Broken task/u)
     assert.match(FakeNotification.sent[0].options.body, /connection reset by peer/u)
+    assert.equal('requireInteraction' in FakeNotification.sent[0].options, false)
     fixture.ctx.disposers.forEach((dispose) => dispose?.())
   } finally {
     browser.restore()

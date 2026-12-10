@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.1 — 2026-12-10
+
+Notification clicks land on the first click under macOS Chrome.
+
+- Notifications drop `requireInteraction`, so Chrome no longer pins them.
+  Chrome maps the option to `never_timeout`, and macOS routes such a
+  notification to an out-of-process alert helper; the click then involves two
+  processes and can leave the window frontmost but not key, swallowing the next
+  page click. Ordinary notifications come from the browser process, so the
+  notified Session opens on the first click. The tradeoff: a pending-input
+  notification leaves the screen after a few seconds, but macOS keeps it in
+  Notification Center, where it stays clickable. How a notification looks still
+  follows the per-app style in System Settings → Notifications.
+- The click handler no longer calls `window.focus()`; Chrome already activates
+  the notified tab, and the extra call was a second activation on the same
+  window.
+- Tests assert both notification paths build an unpinned notification and that
+  a click opens the Session without refocusing the window.
+
 ## 0.11.0 — 2026-12-01
 
 Mirror Session attention to a Feishu custom bot from the Host.
