@@ -1,0 +1,477 @@
+/**
+ * Federation gateway: one browser origin in front of several dsh web
+ * processes.
+ *
+ * Routing is id-based. The gateway learns which upstream owns a workspace or
+ * session by watching `workspace/follow` baselines and `session/list`
+ * responses, then sends every later call that names one of those ids to that
+ * upstream. Ids travel unchanged in both directions, so the browser keeps
+ * speaking the official protocol and no client plugin is required.
+ */
+
+import { createServer } from 'node:http'
+import { WebSocketServer, WebSocket } from 'ws'
+import { copyHeaders } from './upstream.js'
+import { Upstream } from './upstream.js'
+
+/** The one shared Remote channel. */
+const API_PREFIX = '/api/'
+/** WebSocket carrying every logical Remote stream. */
+const MUX_PATH = '/api/remote.mux'
+/** Unary endpoint merged across every upstream. */
+const SESSION_LIST = 'session/list'
+/** Unary endpoint whose workspace names the upstream that must run it. */
+const SESSION_CREATE = 'session/create'
+/** Stream merged across every upstream so one sidebar shows every node. */
+const WORKSPACE_FOLLOW = 'workspace/follow'
+
+/**
+ * Start the gateway.
+ * @param config - normalized configuration from `normalizeConfig`.
+ * @param logger - sink for warnings and lifecycle lines.
+ * @returns the listening HTTP server.
+ */
+export function createFederationServer(config, logger = console) {
+  const upstreams = new Map()
+  // The hub answers with its own trusted authority and the browser's cookie: the
+  // deployment's reverse proxy already preserves both, so the gateway stays a
+  // plain pass-through for it. Nodes are reached as a loopback browser instead.
+  upstreams.set(config.hub.id, new Upstream({ ...config.hub, transparent: true }))
+  for (const node of config.nodes) upstreams.set(node.id, new Upstream(node))
+  const hub = upstreams.get(config.hub.id)
+  /** Identifier to owning upstream id; learned from list and follow results. */
+  const owner = new Map()
+
+  const remember = (id, upstreamId) => {
+    if (typeof id === 'string' && id !== '') owner.set(id, upstreamId)
+  }
+  const forget = id => owner.delete(id)
+  const ownerOf = id => owner.get(id) ?? null
+
+  /**
+   * Pick the upstream that owns any identifier in a JSON value.
+   * @param value - parsed request args or stream payload.
+   * @returns the owning upstream, defaulting to the hub.
+   */
+  const upstreamFor = (value) => {
+    for (const id of collectStrings(value)) {
+      const owned = ownerOf(id)
+      if (owned !== null) return upstreams.get(owned)
+    }
+    return hub
+  }
+
+  /**
+   * Read a JSON request body.
+   * @param request - browser request.
+   * @returns parsed body, or undefined when it is not JSON.
+   */
+  const readJsonBody = async (request) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    if (chunks.length === 0) return { body: Buffer.alloc(0), json: undefined }
+    const body = Buffer.concat(chunks)
+    try {
+      return { body, json: JSON.parse(body.toString('utf8')) }
+    } catch {
+      return { body, json: undefined }
+    }
+  }
+
+  /**
+   * Merge `session/list` across every upstream.
+   */
+  const mergeSessionList = async (request, response, body, json) => {
+    const calls = [...upstreams.values()].map(async (upstream) => {
+      const result = await upstream.call({ method: request.method, path: request.url, headers: request.headers, body })
+      let envelope
+      try {
+        envelope = JSON.parse(result.body.toString('utf8'))
+      } catch {
+        return { upstream, items: [], envelope: undefined }
+      }
+      const items = Array.isArray(envelope?.result?.value?.items) ? envelope.result.value.items : []
+      for (const item of items) remember(item?.sessionId, upstream.id)
+      return { upstream, items, envelope }
+    })
+    const settled = await Promise.allSettled(calls)
+    const merged = []
+    let template
+    let failure
+    for (const outcome of settled) {
+      if (outcome.status === 'rejected') {
+        logger.warn?.(`dsh-federation: session/list failed: ${String(outcome.reason?.message ?? outcome.reason)}`)
+        continue
+      }
+      const { upstream, items, envelope } = outcome.value
+      merged.push(...items)
+      if (upstream === hub && envelope !== undefined) template = envelope
+      if (upstream === hub && envelope?.result?.ok === false) failure = envelope
+    }
+    if (merged.length === 0 && failure !== undefined) {
+      return sendJson(response, failure)
+    }
+    const rpcId = json?.rpcId ?? ''
+    const envelope = {
+      type: 'server-response',
+      rpcId,
+      result: { ok: true, value: { items: merged } },
+    }
+    return sendJson(response, envelope)
+  }
+
+  /**
+   * Route `session/create` by the requested workspace.
+   */
+  const routeSessionCreate = async (request, response, body, json) => {
+    const target = upstreamFor(json?.args ?? {})
+    const result = await target.call({ method: request.method, path: request.url, headers: request.headers, body })
+    const envelope = parseJson(result.body)
+    const sessionId = envelope?.result?.value?.sessionId
+    if (typeof sessionId === 'string') {
+      remember(sessionId, target.id)
+      const workspaceId = json?.args?.workspaceId
+      if (typeof workspaceId === 'string' && ownerOf(workspaceId) === null) remember(workspaceId, target.id)
+    }
+    return writeResponse(response, result)
+  }
+
+  /** Forward one API call, choosing the upstream by owned ids in its args. */
+  const forwardApi = async (request, response, body, json) => {
+    const target = upstreamFor(json?.args ?? {})
+    const result = await target.call({ method: request.method, path: request.url, headers: request.headers, body })
+    const envelope = parseJson(result.body)
+    if (envelope?.result?.ok === true) {
+      for (const [id, upstreamId] of Object.entries(envelope.result.value ?? {})) {
+        if (upstreamId === target.id && looksLikeId(id)) remember(id, target.id)
+      }
+      for (const item of [envelope.result.value]) {
+        if (typeof item?.sessionId === 'string') remember(item.sessionId, target.id)
+        if (typeof item?.workspaceId === 'string') remember(item.workspaceId, target.id)
+      }
+    }
+    return writeResponse(response, result)
+  }
+
+  const handler = async (request, response) => {
+    try {
+      const path = request.url ?? '/'
+      if (path.startsWith(MUX_PATH)) {
+        response.writeHead(400)
+        response.end('websocket expected')
+        return
+      }
+      if (path.startsWith(API_PREFIX) && request.method === 'POST') {
+        const { body, json } = await readJsonBody(request)
+        const endpoint = path.slice(API_PREFIX.length).split('?', 1)[0]
+        if (endpoint === SESSION_LIST) return await mergeSessionList(request, response, body, json)
+        if (endpoint === SESSION_CREATE) return await routeSessionCreate(request, response, body, json)
+        return await forwardApi(request, response, body, json)
+      }
+      return await hub.pipe({
+        method: request.method,
+        path,
+        headers: request.headers,
+        body: request,
+      }, response)
+    } catch (error) {
+      logger.warn?.(`dsh-federation: ${String(error?.message ?? error)}`)
+      if (!response.headersSent) response.writeHead(502)
+      response.end('federation upstream failed')
+    }
+  }
+
+  const server = createServer((request, response) => { void handler(request, response) })
+  const wss = new WebSocketServer({ noServer: true })
+  server.on('upgrade', (request, socket, head) => {
+    if (!(request.url ?? '').startsWith(MUX_PATH)) {
+      socket.destroy()
+      return
+    }
+    wss.handleUpgrade(request, socket, head, (client) => {
+      attachBrowser(client, request, { upstreams, hub, upstreamFor, remember, ownerOf, logger, baselineTimeoutMs: config.baselineTimeoutMs })
+    })
+  })
+
+  return { server, upstreams, owner, remember, forget }
+}
+
+/**
+ * Bridge one browser mux socket to the upstream sockets it needs.
+ */
+function attachBrowser(client, request, context) {
+  const { upstreams, upstreamFor, logger, baselineTimeoutMs } = context
+  /** streamId to the upstream handling a pass-through stream, or the fan-in state. */
+  const streams = new Map()
+  /** upstream id to its lazily opened socket. */
+  const sockets = new Map()
+  /** upstream id to the open WebSocket, once connected. */
+  const pending = new Map()
+
+  const send = (frame) => {
+    if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(frame))
+  }
+
+  /**
+   * Learn which upstream owns each workspace and its sessions.
+   * @param items - WorkspaceView entries from a baseline, replace, or upsert.
+   * @param upstreamId - the upstream that served them.
+   */
+  const rememberWorkspaces = (items, upstreamId) => {
+    for (const item of items ?? []) {
+      if (typeof item?.workspaceId === 'string') context.remember(item.workspaceId, upstreamId)
+      for (const sessionId of item?.sessionIds ?? []) context.remember(sessionId, upstreamId)
+    }
+  }
+
+  const socketFor = async (upstream, browserHeaders = {}) => {
+    const existing = sockets.get(upstream.id)
+    if (existing?.readyState === WebSocket.OPEN) return existing
+    const inflight = pending.get(upstream.id)
+    if (inflight !== undefined) return await inflight
+    const socket = upstream.openMux({ host: browserHeaders.host, origin: browserHeaders.origin, cookie: browserHeaders.cookie })
+    const opened = new Promise((resolve, reject) => {
+      socket.once('open', () => resolve(socket))
+      socket.once('error', reject)
+    })
+    pending.set(upstream.id, opened)
+    socket.on('message', (data) => onUpstreamMessage(upstream, socket, data))
+    socket.on('close', () => {
+      sockets.delete(upstream.id)
+      for (const [streamId, record] of streams) {
+        if (record.upstream?.id === upstream.id) streams.delete(streamId)
+      }
+    })
+    socket.on('error', (error) => {
+      logger.warn?.(`dsh-federation: ${upstream.id} mux error: ${String(error?.message ?? error)}`)
+    })
+    try {
+      const ready = await opened
+      sockets.set(upstream.id, ready)
+      return ready
+    } finally {
+      pending.delete(upstream.id)
+    }
+  }
+
+  const openFollow = async (message) => {
+    const record = { kind: 'follow', streamId: message.streamId, nodes: new Map(), buffered: [], sent: false, timer: undefined }
+    streams.set(message.streamId, record)
+    for (const upstream of upstreams.values()) {
+      record.nodes.set(upstream.id, { items: new Map(), order: [], archived: new Set(), pinned: [], baseline: false })
+    }
+    const openAll = [...upstreams.values()].map(async (upstream) => {
+      const socket = await socketFor(upstream, request.headers)
+      socket.send(JSON.stringify(message))
+    })
+    await Promise.allSettled(openAll)
+    record.timer = setTimeout(() => {
+      if (!record.sent) emitBaseline(record)
+    }, baselineTimeoutMs)
+    record.timer.unref?.()
+  }
+
+  const emitBaseline = (record) => {
+    if (record.sent) return
+    record.sent = true
+    if (record.timer !== undefined) clearTimeout(record.timer)
+    const items = []
+    const archived = new Set()
+    const pinned = []
+    for (const state of record.nodes.values()) {
+      items.push(...state.order.map(id => state.items.get(id)).filter(Boolean))
+      for (const id of state.archived) archived.add(id)
+      for (const id of state.pinned) if (!pinned.includes(id)) pinned.push(id)
+    }
+    send({ type: 'item', streamId: record.streamId, value: { type: 'baseline', value: {
+      items,
+      archivedSessionIds: [...archived],
+      pinnedSessionIds: pinned,
+    } } })
+    for (const frame of record.buffered.splice(0)) send(frame)
+  }
+
+  const onFollowFrame = (record, upstreamId, frame) => {
+    const state = record.nodes.get(upstreamId)
+    if (state === undefined) return
+    switch (frame?.type) {
+      case 'baseline': {
+        state.items.clear()
+        state.order = []
+        for (const item of frame.value?.items ?? []) {
+          state.items.set(item.workspaceId, item)
+          state.order.push(item.workspaceId)
+        }
+        state.archived = new Set(frame.value?.archivedSessionIds ?? [])
+        state.pinned = [...(frame.value?.pinnedSessionIds ?? [])]
+        state.baseline = true
+        if ([...record.nodes.values()].every(value => value.baseline)) emitBaseline(record)
+        return
+      }
+      case 'upsert': {
+        state.items.set(frame.workspace.workspaceId, frame.workspace)
+        if (!state.order.includes(frame.workspace.workspaceId)) state.order.push(frame.workspace.workspaceId)
+        forward(record, { type: 'upsert', workspace: frame.workspace })
+        return
+      }
+      case 'remove': {
+        state.items.delete(frame.workspaceId)
+        state.order = state.order.filter(id => id !== frame.workspaceId)
+        forward(record, { type: 'remove', workspaceId: frame.workspaceId })
+        return
+      }
+      case 'archived': {
+        state.archived = new Set(frame.archivedSessionIds ?? [])
+        const merged = new Set()
+        for (const value of record.nodes.values()) for (const id of value.archived) merged.add(id)
+        forward(record, { type: 'archived', archivedSessionIds: [...merged] }, 'archived')
+        return
+      }
+      case 'pinned': {
+        state.pinned = [...(frame.pinnedSessionIds ?? [])]
+        const merged = []
+        for (const value of record.nodes.values()) for (const id of value.pinned) if (!merged.includes(id)) merged.push(id)
+        forward(record, { type: 'pinned', pinnedSessionIds: merged }, 'pinned')
+        return
+      }
+      case 'replace': {
+        state.items.clear()
+        state.order = []
+        for (const item of frame.value?.items ?? []) {
+          state.items.set(item.workspaceId, item)
+          state.order.push(item.workspaceId)
+        }
+        state.archived = new Set(frame.value?.archivedSessionIds ?? [])
+        state.pinned = [...(frame.value?.pinnedSessionIds ?? [])]
+        if (!record.sent) return
+        for (const item of frame.value?.items ?? []) forward(record, { type: 'upsert', workspace: item })
+        return
+      }
+      default:
+        return
+    }
+  }
+
+  const forward = (record, frame, coalesceKey) => {
+    const message = { type: 'item', streamId: record.streamId, value: frame }
+    if (!record.sent) {
+      if (coalesceKey === undefined) return
+      record.buffered = record.buffered.filter(existing => existing.value?.type !== coalesceKey)
+      record.buffered.push(message)
+      return
+    }
+    send(message)
+  }
+
+  const onUpstreamMessage = (upstream, socket, data) => {
+    let frame
+    try {
+      frame = JSON.parse(data.toString('utf8'))
+    } catch {
+      return
+    }
+    if (frame?.type === 'item') {
+      const value = frame.value
+      const baseline = value?.type === 'baseline' || value?.type === 'replace' ? value.value : undefined
+      if (baseline !== undefined) rememberWorkspaces(baseline.items, upstream.id)
+      if (value?.type === 'upsert') rememberWorkspaces([value.workspace], upstream.id)
+    }
+    const record = streams.get(frame?.streamId)
+    if (record?.kind === 'follow') {
+      onFollowFrame(record, upstream.id, frame.value)
+      return
+    }
+    if (client.readyState === WebSocket.OPEN) client.send(data.toString('utf8'))
+  }
+
+  client.on('message', (data) => {
+    let message
+    try {
+      message = JSON.parse(data.toString('utf8'))
+    } catch {
+      client.close(1003, 'invalid frame')
+      return
+    }
+    if (message?.type === 'open' && message.endpoint === WORKSPACE_FOLLOW) {
+      void openFollow(message).catch(error => {
+        logger.warn?.(`dsh-federation: workspace/follow failed: ${String(error?.message ?? error)}`)
+        send({ type: 'error', streamId: message.streamId, error: { code: 'federation/upstream', message: 'workspace/follow failed', details: {} } })
+      })
+      return
+    }
+    if (message?.type === 'open') {
+      const target = upstreamFor(message.payload)
+      streams.set(message.streamId, { kind: 'pass', upstream: target })
+      void socketFor(target, request.headers).then(socket => socket.send(JSON.stringify(message))).catch(() => {
+        send({ type: 'error', streamId: message.streamId, error: { code: 'federation/upstream', message: `${target.id} is unavailable`, details: {} } })
+      })
+      return
+    }
+    const record = streams.get(message?.streamId)
+    if (record === undefined) return
+    if (record.kind === 'follow') {
+      if (message.type === 'cancel' || message.type === 'end') {
+        for (const upstream of upstreams.values()) {
+          const socket = sockets.get(upstream.id)
+          if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'end', streamId: message.streamId }))
+        }
+        streams.delete(message.streamId)
+        if (record.timer !== undefined) clearTimeout(record.timer)
+      }
+      return
+    }
+    const socket = sockets.get(record.upstream.id)
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
+  })
+
+  client.on('close', () => {
+    for (const socket of sockets.values()) socket.close()
+    sockets.clear()
+  })
+
+}
+
+/**
+ * Write one buffered upstream response back to the browser.
+ */
+function writeResponse(response, result) {
+  response.writeHead(result.status, copyHeaders(result.headers))
+  response.end(result.body)
+}
+
+/**
+ * Write one JSON envelope.
+ */
+function sendJson(response, envelope) {
+  const body = Buffer.from(JSON.stringify(envelope))
+  response.writeHead(200, { 'content-type': 'application/json', 'content-length': String(body.byteLength) })
+  response.end(body)
+}
+
+/**
+ * Parse a response body as JSON.
+ */
+function parseJson(body) {
+  try {
+    return JSON.parse(body.toString('utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Collect every string in a JSON value.
+ */
+function collectStrings(value, out = []) {
+  if (typeof value === 'string') out.push(value)
+  else if (Array.isArray(value)) for (const item of value) collectStrings(item, out)
+  else if (value !== null && typeof value === 'object') for (const item of Object.values(value)) collectStrings(item, out)
+  return out
+}
+
+/**
+ * Whether a property name looks like an identifier field rather than a value.
+ */
+function looksLikeId(key) {
+  return /Id$/.test(key) || key === 'id'
+}

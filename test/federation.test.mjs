@@ -1,0 +1,249 @@
+/**
+ * Federation gateway tests: one gateway in front of two fake dsh web
+ * processes, covering list merging, id routing, session creation, stream
+ * routing, and the workspace-follow fan-in.
+ */
+
+import { createServer } from 'node:http'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import WebSocket, { WebSocketServer } from 'ws'
+import { normalizeConfig } from '../federation/config.js'
+import { createFederationServer } from '../federation/server.js'
+
+/**
+ * Start one fake dsh web process.
+ * @param options - sessions and workspaces this node owns.
+ * @returns the base URL, observed calls, and a close function.
+ */
+async function startFakeDsh(options = {}) {
+  const sessions = options.sessions ?? []
+  const workspaces = options.workspaces ?? []
+  const calls = []
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    if (request.method === 'GET' && url.pathname === '/') {
+      response.writeHead(302, { 'set-cookie': 'dsh-auth-fake=cookie; Path=/; HttpOnly; SameSite=Strict', location: './' })
+      response.end()
+      return
+    }
+    const chunks = []
+    request.on('data', chunk => chunks.push(chunk))
+    request.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8')
+      const endpoint = url.pathname.startsWith('/api/') ? url.pathname.slice(5) : ''
+      calls.push({ endpoint, body, host: request.headers.host, origin: request.headers.origin, cookie: request.headers.cookie })
+      const envelope = JSON.parse(body === '' ? '{}' : body)
+      const respond = value => {
+        const text = JSON.stringify({ type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value } })
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(text)
+      }
+      if (endpoint === 'session/list') return respond({ items: sessions })
+      if (endpoint === 'session/create') return respond({ sessionId: `${options.name ?? 'node'}-created` })
+      return respond({ echo: endpoint, owner: options.name ?? 'node', args: envelope.args })
+    })
+  })
+  const wss = new WebSocketServer({ server })
+  wss.on('connection', (socket) => {
+    socket.on('message', (data) => {
+      const frame = JSON.parse(data.toString('utf8'))
+      if (frame.type !== 'open') return
+      if (frame.endpoint === 'workspace/follow') {
+        socket.send(JSON.stringify({
+          type: 'item',
+          streamId: frame.streamId,
+          value: {
+            type: 'baseline',
+            value: {
+              items: workspaces,
+              archivedSessionIds: [],
+              pinnedSessionIds: [],
+            },
+          },
+        }))
+        return
+      }
+      socket.send(JSON.stringify({
+        type: 'item',
+        streamId: frame.streamId,
+        value: { echo: frame.endpoint, owner: options.name ?? 'node' },
+      }))
+      socket.send(JSON.stringify({ type: 'end', streamId: frame.streamId }))
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  return {
+    url: `http://127.0.0.1:${String(port)}`,
+    calls,
+    close: () => new Promise((resolve) => { wss.close(); server.close(resolve) }),
+  }
+}
+
+/**
+ * Start a gateway in front of two fake nodes.
+ */
+async function startGateway(hub, node, extra = {}) {
+  const config = normalizeConfig({
+    hub: { id: 'hub', baseUrl: hub.url, token: 'hub-token' },
+    nodes: [{ id: 'mac', baseUrl: node.url, token: 'mac-token' }],
+    baselineTimeoutMs: 50,
+    ...extra,
+  })
+  const gateway = createFederationServer(config, { warn: () => {} })
+  for (const upstream of gateway.upstreams.values()) await upstream.authenticate()
+  await new Promise(resolve => gateway.server.listen(0, '127.0.0.1', resolve))
+  const { port } = gateway.server.address()
+  return { ...gateway, url: `http://127.0.0.1:${String(port)}`, close: () => new Promise((resolve) => gateway.server.close(resolve)) }
+}
+
+/** POST one Remote call. */
+async function post(base, endpoint, payload) {
+  const response = await fetch(`${base}/api/${endpoint}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'rpc-1', ...payload }),
+  })
+  return await response.json()
+}
+
+/** Open the mux and collect frames for one stream until it ends. */
+function collectStream(base, open, until = frame => frame.type === 'end' || frame.type === 'error') {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`${base.replace('http', 'ws')}/api/remote.mux`)
+    const frames = []
+    const timer = setTimeout(() => { socket.close(); reject(new Error('stream timed out')) }, 2000)
+    socket.on('open', () => socket.send(JSON.stringify(open)))
+    socket.on('message', (data) => {
+      const frame = JSON.parse(data.toString('utf8'))
+      frames.push(frame)
+      if (until(frame)) {
+        clearTimeout(timer)
+        socket.close()
+        resolve(frames)
+      }
+    })
+    socket.on('error', reject)
+  })
+}
+
+const workspace = (id, name) => ({ workspaceId: id, path: `/${name}`, title: name, sessionIds: [], createdAt: '', updatedAt: '' })
+
+test('session/list merges every upstream and learns session owners', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [{ sessionId: 's-hub', cwd: '/hub' }], workspaces: [workspace('w-hub', 'hub')] })
+  const node = await startFakeDsh({ name: 'mac', sessions: [{ sessionId: 's-mac', cwd: '/mac' }], workspaces: [workspace('w-mac', 'mac')] })
+  const gateway = await startGateway(hub, node)
+  try {
+    const listed = await post(gateway.url, 'session/list', { args: {} })
+    const ids = listed.result.value.items.map(item => item.sessionId).sort()
+    assert.deepEqual(ids, ['s-hub', 's-mac'])
+    assert.equal(gateway.owner.get('s-mac'), 'mac')
+    assert.equal(gateway.owner.get('s-hub'), 'hub')
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
+test('calls naming a remote session route to its upstream', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [{ sessionId: 's-hub', cwd: '/hub' }], workspaces: [workspace('w-hub', 'hub')] })
+  const node = await startFakeDsh({ name: 'mac', sessions: [{ sessionId: 's-mac', cwd: '/mac' }], workspaces: [workspace('w-mac', 'mac')] })
+  const gateway = await startGateway(hub, node)
+  try {
+    await post(gateway.url, 'session/list', { args: {} })
+    const state = await post(gateway.url, 'session/state', { args: { sessionId: 's-mac' } })
+    assert.equal(state.result.value.owner, 'mac')
+    assert.equal(hub.calls.filter(call => call.endpoint === 'session/state').length, 0)
+    assert.equal(node.calls.filter(call => call.endpoint === 'session/state').length, 1)
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
+test('session/create follows the requested workspace owner', async () => {
+  const hub = await startFakeDsh({ name: 'hub', workspaces: [workspace('w-hub', 'hub')] })
+  const node = await startFakeDsh({ name: 'mac', workspaces: [workspace('w-mac', 'mac')] })
+  const gateway = await startGateway(hub, node)
+  try {
+    // The workspace owner is learned from the merged follow baseline.
+    await collectStream(
+      gateway.url,
+      { type: 'open', streamId: 'follow-1', endpoint: 'workspace/follow', payload: { args: {} } },
+      frame => frame.value?.type === 'baseline',
+    )
+    const created = await post(gateway.url, 'session/create', { args: { workspaceId: 'w-mac' } })
+    assert.equal(created.result.value.sessionId, 'mac-created')
+    assert.equal(gateway.owner.get('mac-created'), 'mac')
+    assert.equal(node.calls.filter(call => call.endpoint === 'session/create').length, 1)
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
+test('mux streams naming a remote session open on that upstream', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [{ sessionId: 's-hub', cwd: '/hub' }], workspaces: [workspace('w-hub', 'hub')] })
+  const node = await startFakeDsh({ name: 'mac', sessions: [{ sessionId: 's-mac', cwd: '/mac' }], workspaces: [workspace('w-mac', 'mac')] })
+  const gateway = await startGateway(hub, node)
+  try {
+    await post(gateway.url, 'session/list', { args: {} })
+    const frames = await collectStream(gateway.url, {
+      type: 'open',
+      streamId: 'stream-1',
+      endpoint: 'session/observeEvent',
+      payload: { args: { sessionId: 's-mac' } },
+    })
+    assert.equal(frames[0].value.owner, 'mac')
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
+test('workspace/follow merges the baseline of every upstream', async () => {
+  const hub = await startFakeDsh({ name: 'hub', workspaces: [workspace('w-hub', 'hub')] })
+  const node = await startFakeDsh({ name: 'mac', workspaces: [workspace('w-mac', 'mac')] })
+  const gateway = await startGateway(hub, node)
+  try {
+    const frames = await collectStream(
+      gateway.url,
+      { type: 'open', streamId: 'follow-1', endpoint: 'workspace/follow', payload: { args: {} } },
+      frame => frame.value?.type === 'baseline',
+    )
+    const baseline = frames[0].value
+    assert.equal(baseline.type, 'baseline')
+    assert.deepEqual(baseline.value.items.map(item => item.workspaceId).sort(), ['w-hub', 'w-mac'])
+    assert.equal(gateway.owner.get('w-mac'), 'mac')
+    assert.equal(gateway.owner.get('w-hub'), 'hub')
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})
+
+test('upstream requests present the upstream authority and its own cookie', async () => {
+  const hub = await startFakeDsh({ name: 'hub', workspaces: [workspace('w-hub', 'hub')] })
+  const node = await startFakeDsh({ name: 'mac', workspaces: [workspace('w-mac', 'mac')] })
+  const gateway = await startGateway(hub, node)
+  try {
+    await fetch(`${gateway.url}/api/session/list`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: 'public-session=1', origin: 'https://dsh.example.com' },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'r0', args: {} }),
+    })
+    const nodeCall = node.calls[0]
+    assert.equal(nodeCall.cookie, 'dsh-auth-fake=cookie')
+    assert.equal(`http://${nodeCall.host}`, node.url)
+    assert.equal(nodeCall.origin, node.url)
+    // The hub keeps the authority and cookie the public proxy delivered.
+    const hubCall = hub.calls[0]
+    assert.equal(hubCall.cookie, 'public-session=1')
+    assert.equal(hubCall.origin, 'https://dsh.example.com')
+    // The browser never receives an upstream cookie.
+    const response = await fetch(`${gateway.url}/api/session/list`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'r2', args: {} }),
+    })
+    assert.equal(response.headers.get('set-cookie'), null)
+  } finally {
+    await gateway.close(); await hub.close(); await node.close()
+  }
+})

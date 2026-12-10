@@ -133,6 +133,65 @@ second password store or a bypass. Set `loginPage: false` to restore the stock
 
 See upstream [Publish the Web UI behind a reverse proxy](https://github.com/deepseek-ai/deepseek-harness/blob/main/docs/user/guide/public-deployments.md) for the full checklist. TLS termination, network isolation, and who may reach the port remain the operator's job.
 
+### Federation gateway
+
+The bundle also ships `federation/`, a gateway that serves several `dsh web`
+processes through one browser origin and routes each call to the process that
+owns the Workspace or Session it names.
+
+```sh
+DSH_FEDERATION_CONFIG=/etc/dsh/federation.json node federation/index.js
+```
+
+```json
+{
+  "listen": { "host": "127.0.0.1", "port": 3099 },
+  "hub": { "baseUrl": "http://127.0.0.1:3080", "token": "hub-launch-token" },
+  "nodes": [
+    { "id": "mac", "label": "macOS", "baseUrl": "http://127.0.0.1:13082", "token": "mac-launch-token" }
+  ]
+}
+```
+
+Point the reverse proxy that already serves the hub at the gateway instead of
+at dsh. For the hub the gateway is a plain pass-through: it keeps the
+browser-facing `Host`, `Origin`, and cookie, so the existing
+`--trusted-host`/`DSH_DEV_PLUGINS_TRUSTED_HOSTS` deployment keeps working. For
+every node it acts as a loopback browser instead: it exchanges the node's
+launch token for a cookie it stores server-side, presents the node's own
+loopback authority to the fence, and never lets the browser see a node cookie.
+
+What it merges and routes, in this release:
+
+- `workspace/follow` is opened on every upstream and merged into one baseline,
+  then relayed increment by increment. This is what makes remote Workspaces
+  appear in the single sidebar.
+- `session/list` is merged across upstreams.
+- `session/create` follows the upstream that owns the requested `workspaceId`.
+- Every other `/api` call and every other mux stream goes to the upstream that
+  owns an id in its arguments, falling back to the hub when no id is known yet.
+- Non-API requests (the UI shell, plugin bundles, assets) go to the hub.
+
+Limitations, all consequences of speaking the wire protocol instead of
+patching dsh:
+
+- Ownership is learned, not declared: a Session created on a node is routable
+  only after its id appears in a merged list or follow frame. An unknown id
+  falls back to the hub.
+- Endpoints whose single response the gateway does not merge (search, archived
+  and pinned lists beyond the follow frames, model catalogs, settings) answer
+  from the hub. Settings and credentials therefore describe the hub process,
+  not the node that owns a Workspace.
+- The Remote envelope and the mux frames are the dsh 0.2.x shapes; review this
+  directory when dsh changes its stream protocol.
+- The gateway buffers request and response bodies to route them, so very large
+  attachments travel through memory.
+
+A hub-only deployment still needs `--trusted-host` or `DSH_DEV_PLUGINS_TRUSTED_HOSTS`;
+nodes do not, because the gateway reaches them on loopback with a loopback
+`Host` and `Origin`.
+
+
 ### Browser notifications
 
 The bundle also ships a browser client half (plain hand-written bundle, no build

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.0 — 2026-12-10
+
+Federation gateway: serve several dsh web processes through one origin.
+
+- New `federation/` gateway. It merges `workspace/follow` across upstreams so
+  every node's Workspaces appear in one sidebar, merges `session/list`, routes
+  `session/create` by the requested workspace, routes every other `/api` call
+  and mux stream by the ids it has learned, and sends non-API requests to the
+  hub. Upstreams are reached on loopback with a loopback `Host`/`Origin`, and
+  each upstream's launch token is exchanged for a cookie the gateway keeps.
+- Tests cover list merging, id routing, workspace-owned creation, mux routing,
+  the workspace-follow fan-in, and cookie/authority rewriting against fake dsh
+  processes.
+- Documented the topology, the merged and routed endpoints, and the limits that
+  follow from speaking the wire protocol instead of patching dsh.
+
 ## 0.11.1 — 2026-12-10
 
 Notification clicks land on the first click under macOS Chrome.

@@ -120,6 +120,44 @@ dsh web --host 127.0.0.1 --port 3080 --no-open
 
 完整清单见上游文档 [Publish the Web UI behind a reverse proxy](https://github.com/deepseek-ai/deepseek-harness/blob/main/docs/user/guide/public-deployments.md)。TLS 终结、网络隔离、谁能访问监听端口，仍由运维方负责。
 
+### 联邦网关
+
+bundle 还带 `federation/`：一个网关，让多个 `dsh web` 进程共用同一个浏览器源，并按调用里点名的 Workspace / Session 把请求转发给拥有它的进程。
+
+```sh
+DSH_FEDERATION_CONFIG=/etc/dsh/federation.json node federation/index.js
+```
+
+```json
+{
+  "listen": { "host": "127.0.0.1", "port": 3099 },
+  "hub": { "baseUrl": "http://127.0.0.1:3080", "token": "hub-launch-token" },
+  "nodes": [
+    { "id": "mac", "label": "macOS", "baseUrl": "http://127.0.0.1:13082", "token": "mac-launch-token" }
+  ]
+}
+```
+
+把原本指向 hub 的反向代理改为指向网关。对 hub 来说网关只是透明转发：保留浏览器侧的 `Host`、`Origin` 与 Cookie，因此原有的 `--trusted-host` / `DSH_DEV_PLUGINS_TRUSTED_HOSTS` 部署照旧。对每个节点则扮演回环浏览器：用节点的启动令牌换到 Cookie 并保存在服务端，向围栏呈现节点自己的回环权威，浏览器始终看不到节点 Cookie。
+
+本版本合并与转发的范围：
+
+- `workspace/follow` 在每个上游各开一路，合并成一份 baseline 后逐条转发增量。这是远端 Workspace 能出现在同一个侧栏的原因。
+- `session/list` 跨上游合并。
+- `session/create` 按请求里的 `workspaceId` 找到所属上游。
+- 其余 `/api` 调用与会话流，按参数中已知的 id 找到所属上游；未知 id 回落 hub。
+- 非 API 请求（UI 外壳、插件 bundle、静态资源）走 hub。
+
+限制都来自“说协议、不打补丁”这一点：
+
+- 归属是学出来的，不是声明的：节点上新建的 Session 只有在合并列表或 follow 帧里出现后才可路由；未知 id 一律回落 hub。
+- 网关不做合并的端点（搜索、follow 之外的归档/置顶列表、模型目录、设置）由 hub 作答。因此设置与凭据描述的是 hub 进程，而不是拥有该 Workspace 的节点。
+- 信封与 mux 帧遵循 dsh 0.2.x 的线上格式；dsh 改流协议时要复核该目录。
+- 网关会缓冲请求与响应体以便路由，超大附件走内存。
+
+纯 hub 部署仍需要 `--trusted-host` 或 `DSH_DEV_PLUGINS_TRUSTED_HOSTS`；节点不需要，因为网关用回环 `Host` 与 `Origin` 访问它们。
+
+
 ### 浏览器通知
 
 bundle 还带一个手写、无需构建的浏览器客户端：监听 Session 状态源，在以下情况发浏览器通知：
