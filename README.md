@@ -171,9 +171,17 @@ Notifications appear only while the page is hidden or the window is unfocused,
 and only after the browser grants notification permission. The page asks once on
 the first click or keypress; grant it for the deployment origin. Clicking a
 notification brings the dsh window back to the foreground and opens the notified
-Session in this page. Subagent and removed
-sessions are skipped, and an unknown or not-yet-listed Session is never guessed
-into a notification. Set `notifications: false` in the plugin config to turn the
+Session in this page. Notifications are deliberately not pinned
+(`requireInteraction` off): Chrome turns that option into `never_timeout`, and
+macOS routes such a notification to an out-of-process alert helper, so the click
+involves two processes and can leave the window frontmost but not key, swallowing
+the next page click. Ordinary notifications stay in the browser process and open
+the notified Session on the first click; how they look still follows the per-app
+style in System Settings → Notifications. The tradeoff: a pending-input
+notification leaves the screen after a few seconds, but macOS keeps it in
+Notification Center, where it stays clickable. Subagent and removed sessions are
+skipped, and an unknown or not-yet-listed Session is never guessed into a
+notification. Set `notifications: false` in the plugin config to turn the
 notification half off (the composer Enter rewrite stays active).
 
 Limitations: this uses page Web Notifications, not Web Push. The dsh page must
