@@ -9,6 +9,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import WebSocket, { WebSocketServer } from 'ws'
 import { normalizeConfig } from '../federation/config.js'
+import { probeProtocol } from '../federation/protocol.js'
+import { Upstream } from '../federation/upstream.js'
 import { createFederationServer } from '../federation/server.js'
 
 /**
@@ -35,7 +37,12 @@ async function startFakeDsh(options = {}) {
       calls.push({ endpoint, body, host: request.headers.host, origin: request.headers.origin, cookie: request.headers.cookie })
       const envelope = JSON.parse(body === '' ? '{}' : body)
       const respond = value => {
-        const text = JSON.stringify({ type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value } })
+        if (options.legacy === true && endpoint === 'session/list') {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ type: 'legacy-response', items: [] }))
+        return
+      }
+      const text = JSON.stringify({ type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value } })
         response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'upstream-only=1; Path=/' })
         response.end(text)
       }
@@ -341,3 +348,35 @@ function collectFrame(_unused, base, open, until, count = 1) {
     socket.on('error', reject)
   })
 }
+
+test('the protocol probe accepts a 0.2.x envelope', async () => {
+  const hub = await startFakeDsh({ name: 'hub', sessions: [{ sessionId: 's1', cwd: '/hub' }], workspaces: [] })
+  try {
+    const upstream = new Upstream({ id: 'hub', label: 'hub', baseUrl: hub.url, token: 'hub-token' })
+    await upstream.authenticate()
+    assert.deepEqual(await probeProtocol(upstream), { ok: true, items: 1 })
+  } finally {
+    await hub.close()
+  }
+})
+
+test('the protocol probe refuses a drifted envelope', async () => {
+  const hub = await startFakeDsh({ name: 'hub', legacy: true })
+  try {
+    const upstream = new Upstream({ id: 'hub', label: 'hub', baseUrl: hub.url, token: 'hub-token' })
+    await upstream.authenticate()
+    const probe = await probeProtocol(upstream)
+    assert.equal(probe.ok, false)
+    assert.match(probe.reason, /server-response envelope/)
+  } finally {
+    await hub.close()
+  }
+})
+
+test('protocol mode defaults to strict and rejects an unknown value', () => {
+  assert.equal(normalizeConfig({ hub: { baseUrl: 'http://127.0.0.1:1' } }).protocol, 'strict')
+  assert.throws(
+    () => normalizeConfig({ hub: { baseUrl: 'http://127.0.0.1:1' }, protocol: 'loose' }),
+    /protocol must be/,
+  )
+})

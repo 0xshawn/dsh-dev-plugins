@@ -59,6 +59,16 @@ Keep the file mode `0600` when it holds a node token, and do not commit it.
   `node <profile>/node_modules/dsh-dev-plugins/federation/index.js` with
   `DSH_FEDERATION_CONFIG` in the environment.
 
+## Version lock
+
+The gateway speaks one wire contract: the dsh 0.2.x Remote envelope on
+`POST /api/<namespace>/<method>` and the `open`/`item`/`end` mux frames. It
+probes `session/list` on every upstream at startup and, with the default
+`"protocol": "strict"`, refuses to listen when an upstream answers a different
+shape. That is the only version check that does not require importing dsh; keep
+`dsh-release.env` and this bundle pinned together and the probe reports drift
+before Caddy can route traffic to a broken gateway.
+
 ## Verification
 
 Run these against the gateway, not against dsh directly:

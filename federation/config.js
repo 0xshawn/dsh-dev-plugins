@@ -59,6 +59,10 @@ export function normalizeConfig(raw) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('dsh-federation: listen.port must be an integer between 1 and 65535')
   }
+  const protocol = raw.protocol ?? 'strict'
+  if (protocol !== 'strict' && protocol !== 'warn') {
+    throw new Error('dsh-federation: protocol must be "strict" or "warn"')
+  }
   const baselineTimeoutMs = raw.baselineTimeoutMs ?? DEFAULT_BASELINE_TIMEOUT_MS
   if (!Number.isInteger(baselineTimeoutMs) || baselineTimeoutMs < 0) {
     throw new Error('dsh-federation: baselineTimeoutMs must be a non-negative integer')
@@ -67,6 +71,7 @@ export function normalizeConfig(raw) {
     listen: { host: listen.host ?? DEFAULT_LISTEN.host, port },
     hub,
     nodes,
+    protocol,
     baselineTimeoutMs,
   }
 }

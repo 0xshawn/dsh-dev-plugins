@@ -10,6 +10,7 @@
 
 import { pathToFileURL } from 'node:url'
 import { loadConfig } from './config.js'
+import { PROTOCOL_BASELINE, probeAll } from './protocol.js'
 import { createFederationServer } from './server.js'
 
 /**
@@ -29,6 +30,24 @@ export async function main(env = process.env) {
     } catch (error) {
       console.warn(`dsh-federation: ${upstream.id} is unreachable at startup: ${String(error?.message ?? error)}`)
     }
+  }
+  // Refuse a drifted upstream: the gateway speaks one envelope and one endpoint
+  // set, so a silent shape change must fail here rather than in a Session.
+  const probes = await probeAll(upstreams)
+  const drifted = probes.filter(entry => !entry.ok)
+  for (const entry of probes) {
+    const detail = entry.ok
+      ? `${String(entry.items)} sessions`
+      : entry.reason
+    const line = `dsh-federation: ${entry.id} ${entry.ok ? 'speaks' : 'does not speak'} dsh ${PROTOCOL_BASELINE}: ${detail}`
+    if (entry.ok) console.log(line)
+    else console.warn(line)
+  }
+  if (drifted.length > 0 && config.protocol === 'strict') {
+    throw new Error(
+      `dsh-federation: ${String(drifted.length)} upstream(s) drifted from dsh ${PROTOCOL_BASELINE}; `
+      + 'pin the release again or set "protocol": "warn" to serve anyway',
+    )
   }
   await new Promise((resolve, reject) => {
     server.once('error', reject)

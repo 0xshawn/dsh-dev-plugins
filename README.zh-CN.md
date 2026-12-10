@@ -158,6 +158,8 @@ DSH_FEDERATION_CONFIG=/etc/dsh/federation.json node federation/index.js
 
 纯 hub 部署仍需要 `--trusted-host` 或 `DSH_DEV_PLUGINS_TRUSTED_HOSTS`；节点不需要，因为网关用回环 `Host` 与 `Origin` 访问它们。
 
+版本锁定：网关只认 dsh 0.2.x 的 Remote 信封（`/api/<ns>/<method>` 上的 `{type, rpcId, method, payload}` 与上面的 mux 帧）。启动时会对每个上游探测 `session/list`；`"protocol": "strict"`（默认）遇到形状漂移直接退出，不带着半坏 UI 服务；`"protocol": "warn"` 允许继续运行，供刻意混部的场景。
+
 
 ### 浏览器通知
 

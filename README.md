@@ -194,6 +194,12 @@ A hub-only deployment still needs `--trusted-host` or `DSH_DEV_PLUGINS_TRUSTED_H
 nodes do not, because the gateway reaches them on loopback with a loopback
 `Host` and `Origin`.
 
+Version lock: the gateway speaks the dsh 0.2.x Remote envelope (`/api/<ns>/<method>`
+carrying `{type, rpcId, method, payload}` and the mux frames above). At startup it
+probes `session/list` on every upstream; with `"protocol": "strict"` (the default)
+a drifted envelope stops the process instead of serving a half-broken UI, and
+`"protocol": "warn"` keeps it running for a deliberate mixed deployment.
+
 
 ### Browser notifications
 
