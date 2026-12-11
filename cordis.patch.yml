@@ -13,8 +13,9 @@
   config:
     trustedHosts: !!js "((ctx.get('webStartup')?.trustedHosts) ?? []).concat((process.env.DSH_DEV_PLUGINS_TRUSTED_HOSTS ?? '').split(',').map((value) => value.trim()).filter((value) => value.length > 0))"
 
-# 2. Host plugin: loopback page parity plus a pinned launch token. Its module
-#    name resolves from the profile's node_modules like every out-of-tree row.
+# 2. Host plugin: stable login-token alias plus the dev-plugin Host features.
+#    Its module name resolves from the profile's node_modules like every
+#    out-of-tree row.
 - insert:
     - id: dsh-dev-plugins
       name: dsh-dev-plugins

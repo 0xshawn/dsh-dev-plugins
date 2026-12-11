@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.13.0 — 2026-12-12
+
+Remove the loopback page view.
+
+- The bundle no longer injects `globalThis.__DSH_TRANSPORT__ = { ownsHost: true }`
+  into the served index and the `loopback` config switch is gone. On dsh 0.3 the
+  only stock consumer of that flag was the General settings **Open configuration
+  file** action; every settings page and mutation runs over the owner-authenticated
+  Remote API and keeps working through a trusted public authority.
+- A non-loopback page now keeps the stock per-authority view. The server-side
+  `settings/openSettingsDocument` method remains owner-only, but the UI entry is
+  gone; use the profile patch on the host to edit the settings document.
+- Existing profile patches that still set `loopback` are tolerated and ignored.
+  The **Dev plugins** settings form loses that switch.
+- No change to the token alias, login form, trusted-host fence, notifications,
+  Token usage, Feishu mirror, composer rewrite, TPS pill, or browser control.
+
 ## 0.12.0 — 2026-12-12
 
 Support dsh 0.3 (`0.3.0-alpha.1`) and keep the deployment's fixed login URL.

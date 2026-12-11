@@ -9,18 +9,19 @@
 
 ## 解决的问题
 
-上游 `dsh web` 是为"浏览器在同一台机器"设计的。换用其它权威（authority）访问时有六处缺失或失效：
+上游 `dsh web` 是为"浏览器在同一台机器"设计的。换用其它权威（authority）访问时有五处缺失或失效：
 
 | 问题 | 上游行为 | 本插件 |
 |---|---|---|
 | `/api` 的 Host/Origin 信任围栏 | 只接受 loopback、监听绑定的 IP 字面量和 `--trusted-host`；经代理的权威访问所有 RPC 返回 `403` | 把 `DSH_DEV_PLUGINS_TRUSTED_HOSTS` 中的权威追加进同一列表（`--trusted-host` 继续有效） |
-| 页面视图（`connection.isLoopback`） | 仅由 `location.hostname` 判定；经代理的页面被当作非回环，宿主侧设置与打开宿主机配置文件的操作都会被隐藏 | 注入 `__DSH_TRANSPORT__ = { ownsHost: true }` —— dsh 桌面壳使用的宿主自有传输钩子 —— 已认证页面因此呈现回环视图 |
 | 启动令牌 | 每个进程随机生成，重启后打印的登录 URL 会变 | 保留部署固定的 `DSH_WEB_TOKEN` 作为稳定别名，跳转到当前进程令牌 |
 | 首次登录 | 直接打开裸地址返回纯文本 `401`，必须使用打印出来的 `?token=` URL | 裸地址上提供 HTML 令牌输入框（`loginPage`，默认开启），提交后仍走上游的令牌交换 |
 | 后台提醒 | 标签页在后台时，任务完成或等待批准/回答都不可见 | 用浏览器通知提醒任务完成和待处理输入（`notifications`，默认开启） |
 | Token 用量历史 | 聊天统计条只显示当前会话，没有跨会话或工作区视图 | 增加侧边栏 **Token 统计** 页，从宿主持久化会话日志按工作区和日期聚合 provider 计费 token（`statsPage`，默认开启） |
 
 认证机制不变：浏览器仍需用启动令牌换取与权威绑定的签名会话 Cookie，每次 `/api` 请求仍先经过 Host/Origin 围栏。本插件只消除部署摩擦，不新增也不绕过访问控制。
+
+本 bundle 不再强制回环页面视图。经代理的页面上，仅限宿主机的能力（例如设置 → 通用 → **Open configuration file**）保持隐藏；所有设置页与写入仍通过 owner 认证的 Remote API 正常工作。
 
 ## 安装
 
@@ -44,7 +45,7 @@ dsh --profile web --dump-config | grep -A6 'dsh-dev-plugins'
 
 ### 从源码 patch 迁移
 
-如果现有部署是通过 patch 已安装的 dsh bundle 实现（固定启动令牌 + 强制回环判定），迁移步骤：
+如果现有部署是通过 patch 已安装的 dsh bundle 实现固定启动令牌，迁移步骤：
 
 1. 安装脚本里不再执行 patch；`npm install -g @deepseek-ai/dsh@<version>` 之后不需要补 patch 步骤。
 2. 按上面的方式把本 bundle 装进 `web` profile，重启 `dsh web`。
@@ -77,8 +78,6 @@ dsh web --host 127.0.0.1 --port 3080 --no-open
 ```yaml
 - id: dsh-dev-plugins
   config:
-    # false 表示保持上游按权威判定的页面视图。
-    loopback: true
     # 稳定别名令牌；留空则回退到 DSH_WEB_TOKEN。进程令牌仍是唯一凭据。
     # 推荐使用 DSH_WEB_TOKEN：该文件以明文保存。
     launchToken: ''
@@ -107,7 +106,7 @@ dsh web --host 127.0.0.1 --port 3080 --no-open
 
 未认证的浏览器直接打开裸部署地址时，会看到一个简单的登录表单，而不是纯文本 `401`。表单把令牌提交回相对的 index 路径（`GET ./?token=...`），因此上游的令牌交换、签名 Cookie、反代挂载前缀和跳转到干净 URL 的逻辑全部照旧。令牌错误时表单重新显示并给出错误提示；令牌正确则完成登录。
 
-只有请求权威已经通过部署的 Host/Origin 围栏（loopback、监听绑定字面量，或 `DSH_DEV_PLUGINS_TRUSTED_HOSTS`/`--trusted-host` 中的权威）时才会返回表单；不受信任的权威仍得到纯文本 `401`，因此 DNS rebinding 或外部主机无法借此收集令牌。令牌仍然出现在查询串里（与打印的 URL 相同），也仍然是唯一凭据；表单没有引入第二套密码存储，也没有绕过认证。若前置代理已有自己的登录页，可设 `loginPage: false` 恢复上游 `401`。
+只有请求权威已经通过部署的 Host/Origin 围栏（loopback、监听绑定字面量，或 `DSH_DEV_PLUGINS_TRUSTED_HOSTS`/`--trusted-host` 中的权威）时才会返回表单；不受信任的权威只会得到上游拒绝（无效令牌为纯文本 `401`，受保护路由为 `403`），因此 DNS rebinding 或外部主机无法借此收集令牌。令牌仍然出现在查询串里（与打印的 URL 相同），也仍然是唯一凭据；表单没有引入第二套密码存储，也没有绕过认证。若前置代理已有自己的登录页，可设 `loginPage: false` 恢复上游 `401`。
 
 ### 反向代理
 
@@ -179,7 +178,7 @@ bundle 还带一个手写、无需构建的浏览器客户端：监听 Session �
 
 ### 设置页
 
-设置 → **开发插件** 是一张开关表单，每项 bundle 功能一个开关，默认全部打开：回环页面视图、令牌登录页、浏览器通知、Token 统计页、近期输出速度、输入框回车换行、浏览器控制。表单还包含两个飞书文本框 —— webhook 地址和签名密钥 —— 用来启用上面的宿主侧同步。写入走宿主配置表单，因此会作为普通插件配置写进 profile patch，重启后仍然保留。
+设置 → **开发插件** 是一张开关表单，每项 bundle 功能一个开关，默认全部打开：令牌登录页、浏览器通知、Token 统计页、近期输出速度、输入框回车换行、浏览器控制。表单还包含两个飞书文本框 —— webhook 地址和签名密钥 —— 用来启用上面的宿主侧同步。写入走宿主配置表单，因此会作为普通插件配置写进 profile patch，重启后仍然保留。
 
 宿主侧设置是 volatile 配置：运行中的插件实时读取，因此登录页、统计路由和飞书 webhook 改完立即生效，无需重启，Host 插件重载后也保持一致。作用于浏览器半边的开关（通知、统计入口、近期速度读数、回车换行）需要刷新页面，页面在写入后会显示刷新提示条。浏览器控制是启动时拉起的 MCP 子进程，必须重启 `dsh web` 才生效。
 
@@ -244,43 +243,34 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 本包是一个 dsh **bundle**：`cordis.patch.yml` 是叠加在 `@deepseek-ai/dsh-base` 与 `@deepseek-ai/dsh-web-app` 之上的 patch 层，用到以下扩展点。
 
 1. **信任权威 —— patch 层。** 在 `connection` 行的 `trustedHosts` 上把环境变量列表拼接到命令行列表之后。表达式读取 dsh 0.3 发布命令行参数的 `ctx.get('webStartup')`。Host/Origin 围栏与 `allowsRemoteAuthorities` 判定都交回上游实现。
-2. **回环视图 —— index 注入。** 宿主插件监听 `webserver/index-inject`，向返回的 index 注入一段内联经典脚本：
-
-   ```js
-   if (globalThis.__DSH_TRANSPORT__ === void 0) globalThis.__DSH_TRANSPORT__ = { ownsHost: true };
-   ```
-
-   `ClientTransportHooks.ownsHost` 是上游"本页面拥有 Host"的标志，但文档将其保留给自行组装 transport 的 shell，并声明服务端返回的页面从不携带该全局变量。本 bundle 有意设置它来获得 owner 视图：`dsh-client-connection` 据此报告回环视图，但页面仍使用正常的 HTTP + WebSocket 传输。守卫语句不会覆盖真实 shell 提供的 transport，脚本在 shell 入口和全部客户端插件之前执行。
-3. **启动令牌 —— 稳定别名。** dsh 0.3 每个进程随机生成令牌，且没有可固定它的配置。插件监听 `webserver/entry-url` 捕获该令牌，再前置一个 `webserver/request` 监听器：根路径 index 请求只要携带固定的 `DSH_WEB_TOKEN`，就返回 `303` 跳到 `./?token=<进程令牌>`，随后由上游换取会话 Cookie。因此别名跨重启稳定，但不接管认证；进程令牌仍是唯一被接受的凭据。
-4. **登录表单 —— 请求中间件。** 同一个监听器对不带令牌、且 `connection.admit` 返回 `401` 的 GET index 请求返回令牌表单（内容为 HTML 的 `401`）；不带令牌、不受信任权威与其他方法交回上游；已持 Cookie 的浏览器打开别名 URL 时同样执行跳转。监听器先于上游令牌交换执行，而上游交换不会调用 `next()`。
+2. **启动令牌 —— 稳定别名。** dsh 0.3 每个进程随机生成令牌，且没有可固定它的配置。插件监听 `webserver/entry-url` 捕获该令牌，再前置一个 `webserver/request` 监听器：根路径 index 请求只要携带固定的 `DSH_WEB_TOKEN`，就返回 `303` 跳到 `./?token=<进程令牌>`，随后由上游换取会话 Cookie。因此别名跨重启稳定，但不接管认证；进程令牌仍是唯一被接受的凭据。
+3. **登录表单 —— 请求中间件。** 同一个监听器对不带令牌、且 `connection.admit` 返回 `401` 的 GET index 请求返回令牌表单（内容为 HTML 的 `401`）；不带令牌、不受信任权威与其他方法交回上游；已持 Cookie 的浏览器打开别名 URL 时同样执行跳转。监听器先于上游令牌交换执行，而上游交换不会调用 `next()`。
 
 
-5. **通知 —— 客户端插件。** `package.json` 声明 `dsh.client`（`platform: web`）并导出 `./client`；`dsh-client-modules` 把浏览器 bundle 发给页面。客户端通过 `sessions` 与 `uiSession` 服务订阅 `ctx.uiSession.sessionStatus`，在本地发 Web Notification；`ctx.remote.$on('api-session/error')` 为下一次空闲转变提供失败详情。宿主侧只注入 `config.notifications` 对应的 `__DSH_DEV_PLUGINS_NOTIFY__` 开关。
-6. **Token 统计 —— 宿主路由加客户端页面。** 每个会话日志被折叠成 provider usage 结算记录（`assistant/message`/`assistant/attempt` 的 usage 样本，处理替换与重试），并按会话 id 缓存。`session/event` 监听器把会话标脏，下次请求只重读变化部分。宿主在 `ctx.webServer` 上以 `auth: 'required'` 注册精确路由 `/dsh-dev-plugins/stats/data`，准入沿用上游的 Host/Origin 校验与凭据提供者。浏览器半边注册 `main` 面板与 `sidebar.panellist` 入口；宿主根据 `config.statsPage` 注入 `__DSH_DEV_PLUGINS_STATS__` 开关。
-7. **飞书同步 —— 宿主监听器。** `installFeishuNotifier` 订阅 `agent/status`、`agent/error`、`session/event`（`approval/asked` / `approval/decided` 审计对）和 `user-questions/request` waterfall。空闲转变先等 3 秒结算；批准、提问与计划确认等 1.5 秒，期间收到决定或回答就不发。webhook 地址和密钥在每次发送时通过 `.get()` 实时读取，因此设置页改完立即生效；地址为空时不做任何发送。请求由宿主用 Node HMAC-SHA256 签名并通过宿主自己的 `fetch` 发出，通知客户端看不到这两个值；设置页本身会读取它们以便编辑。
+4. **通知 —— 客户端插件。** `package.json` 声明 `dsh.client`（`platform: web`）并导出 `./client`；`dsh-client-modules` 把浏览器 bundle 发给页面。客户端通过 `sessions` 与 `uiSession` 服务订阅 `ctx.uiSession.sessionStatus`，在本地发 Web Notification；`ctx.remote.$on('api-session/error')` 为下一次空闲转变提供失败详情。宿主侧只注入 `config.notifications` 对应的 `__DSH_DEV_PLUGINS_NOTIFY__` 开关。
+5. **Token 统计 —— 宿主路由加客户端页面。** 每个会话日志被折叠成 provider usage 结算记录（`assistant/message`/`assistant/attempt` 的 usage 样本，处理替换与重试），并按会话 id 缓存。`session/event` 监听器把会话标脏，下次请求只重读变化部分。宿主在 `ctx.webServer` 上以 `auth: 'required'` 注册精确路由 `/dsh-dev-plugins/stats/data`，准入沿用上游的 Host/Origin 校验与凭据提供者。浏览器半边注册 `main` 面板与 `sidebar.panellist` 入口；宿主根据 `config.statsPage` 注入 `__DSH_DEV_PLUGINS_STATS__` 开关。
+6. **飞书同步 —— 宿主监听器。** `installFeishuNotifier` 订阅 `agent/status`、`agent/error`、`session/event`（`approval/asked` / `approval/decided` 审计对）和 `user-questions/request` waterfall。空闲转变先等 3 秒结算；批准、提问与计划确认等 1.5 秒，期间收到决定或回答就不发。webhook 地址和密钥在每次发送时通过 `.get()` 实时读取，因此设置页改完立即生效；地址为空时不做任何发送。请求由宿主用 Node HMAC-SHA256 签名并通过宿主自己的 `fetch` 发出，通知客户端看不到这两个值；设置页本身会读取它们以便编辑。
 
-9. **浏览器控制 —— MCP bridge 加扩展。** bundle patch 插入一行 `@deepseek-ai/dsh-mcp-client`（`mcp-browser`，`serverName: browser`），stdio 命令是当前 Node 解释器，参数是按 `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/dsh-dev-plugins/` 解析出的 `bridge/index.js`。bridge 提供 MCP 工具和本机 WebSocket 中继；MV3 扩展连中继、持有 `chrome.debugger`、转发 CDP 命令与事件。工具调用及其触碰的页面内容都不离开本机。
+7. **浏览器控制 —— MCP bridge 加扩展。** bundle patch 插入一行 `@deepseek-ai/dsh-mcp-client`（`mcp-browser`，`serverName: browser`），stdio 命令是当前 Node 解释器，参数是按 `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/dsh-dev-plugins/` 解析出的 `bridge/index.js`。bridge 提供 MCP 工具和本机 WebSocket 中继；MV3 扩展连中继、持有 `chrome.debugger`、转发 CDP 命令与事件。工具调用及其触碰的页面内容都不离开本机。
 
 ## 安全说明
 
 - **启动令牌就是凭据。** 持有打印出来的 `?token=` URL 即可换取会话 Cookie 并获得完整 owner 权限。请谨慎分发；`DSH_WEB_TOKEN` 是长期别名，绝不能提交到仓库，它会把浏览器跳到当前进程令牌，后者因此出现在地址栏与历史记录里。修改别名并重启只会让旧别名 URL 失效，**不会**吊销已经签发的 Cookie（默认有效期 `cookieMaxAgeDays` 为 30 天）；要真正吊销，请清除该站点的 Cookie，或删除 browser-session 凭据记录后重启。
 - **信任权威不等于认证。** 它只让该权威通过 Host/Origin 围栏；签名会话 Cookie 仍把守每个 RPC。不要把监听端口暴露到不受信任的网络；需要时用 TLS 和自控代理。
-- **回环视图是权限决定。** 它让已认证远程浏览器获得宿主机视图，并暴露仅限本机的界面操作，例如 **Open configuration file** 会在**宿主机**的编辑器里打开设置文件。远程浏览器本来就持有 owner 凭据；希望保持上游最小权限视图的运维方可以设置 `loopback: false`。
-- **回环视图超出了文档化的客户端契约。** 上游把 `ownsHost` 保留给自行组装 transport 的 shell，并声明服务端返回的页面从不携带该全局变量；本 bundle 有意设置它。当前 dsh 的所有消费方都只把它用于 `isLoopback`，但未来或第三方客户端插件可能把它当作宿主所有权的证明。设置 `loopback: false` 可消除该暴露面。
 - **纯 HTTP 会泄露令牌。** 在代理侧或通过 `--tls-cert/--tls-key` 终结 TLS；Cookie 的 `Secure` 行为见上游文档。
 - **通知会在系统通知/锁屏上显示会话标题。** 权限按浏览器来源授予；对共享屏幕或锁屏环境敏感时可用 `notifications: false` 关闭。
 - **登录表单不做限流。** 它只是把同一个高熵启动令牌的输入入口暴露出来；对公网端点仍建议在代理层做限流。Host/Origin 围栏拒绝的权威只会看到上游的拒绝（无效令牌为纯文本 `401`，受保护路由为 `403`），永远看不到表单或进程令牌跳转。
 - **统计路由会暴露用量元数据。** 它与 `/api` 使用同一套启动令牌 Cookie 和受信任权威围栏；返回内容只有按工作区/按天的 token 总量和工作区路径，不含提示词、回复或工具参数。持有 owner 凭据的人本来就能看到完整界面；`statsPage: false` 会让始终注册的路由对已认证请求返回 `404`。
 - **飞书配置就是凭据。** webhook 地址内嵌机器人 hook token，签名密钥授权向该群发消息。两者都以明文保存在 profile patch 中，持有 owner 凭据的人（设置页）也能读到，`dsh --dump-config` 也会原样打印；请保护 profile 文件，并只给机器人发消息到目标群的权限。`feishuWebhook: ''` 会立即停止投递。
-- **不要新增会拦截内联脚本的 CSP。** 回环视图行是一段内联经典脚本；dsh 自身的启动全局变量已经要求内联脚本权限，但代理注入的不含 `'unsafe-inline'`（或未用 nonce 覆盖）的 CSP 会静默拦截该脚本，而页面仍能加载。
+- **不要新增会拦截内联脚本的 CSP。** dsh 自身的启动全局变量要求内联脚本权限；代理注入的不含 `'unsafe-inline'`（或未用 nonce 覆盖）的 CSP 会静默拦截它们，而页面仍能加载。
 
 8. **输入框回车 —— 客户端捕获监听。** 客户端半边在页面 document 上安装一个捕获阶段的 `keydown` 监听器。位于聊天输入框 Lexical 编辑器内（`[data-composer-card]` 中的 `[data-lexical-editor="true"]`）的普通回车会被取消，并重放成上游已经映射为换行的 Shift+回车；Cmd/Ctrl+回车仍然发送。斜杠命令、提及或文件菜单（`[data-trigger-menu]`）打开时，以及输入法组词期间，不执行改写。
 
-10. **近期输出速度 —— 宿主投影加替换的 dock 单元。** 宿主注册 `devPluginsRecentTps` 会话投影，从紧凑的 assistant 流里折叠每个已结算 step 的首 token、消息时间与 provider 输出 token，按事件时钟裁剪到 6 分钟，并作为 wire 投影发给浏览器。客户端半边以同 id/同 order、更低 priority 重新注册官方 `activity` 单元（官方文档的替换缝），渲染计数加近 5 分钟速度，并自己渲染会话统计弹窗：保留整会话各行，追加近 5 分钟行；不再做 DOM 注入。宿主根据 `config.recentTps` 注入 `__DSH_DEV_PLUGINS_RECENT_TPS__` 开关。
+9. **近期输出速度 —— 宿主投影加替换的 dock 单元。** 宿主注册 `devPluginsRecentTps` 会话投影，从紧凑的 assistant 流里折叠每个已结算 step 的首 token、消息时间与 provider 输出 token，按事件时钟裁剪到 6 分钟，并作为 wire 投影发给浏览器。客户端半边以同 id/同 order、更低 priority 重新注册官方 `activity` 单元（官方文档的替换缝），渲染计数加近 5 分钟速度，并自己渲染会话统计弹窗：保留整会话各行，追加近 5 分钟行；不再做 DOM 注入。宿主根据 `config.recentTps` 注入 `__DSH_DEV_PLUGINS_RECENT_TPS__` 开关。
 
 ## 兼容性
 
-- 目标版本为 dsh `0.3.0-alpha.1`（`hapi-deployment` 固定的版本）。两半及登录/统计流程已在隔离的 Web profile 上验证：固定令牌跳转、令牌表单、Cookie 交换、页面加载、loopback/统计/输入框/TPS 全局变量、统计面板与设置分区。
+- 目标版本为 dsh `0.3.0-alpha.1`（`hapi-deployment` 固定的版本）。两半及登录/统计流程已在隔离的 Web profile 上验证：固定令牌跳转、令牌表单、Cookie 交换、页面加载、通知/统计/输入框/TPS 全局变量、统计面板与设置分区。
 - 声明范围：`engines.dsh >=0.3.0-0 <0.4.0-0`。不再支持 dsh 0.2.x；0.11.1 是最后一个支持它的版本。插件使用 0.3 的请求中间件、路由 `auth` 策略与 `connection.authentication` 注册表，0.2.x 均不存在。
 - 插件行仅适用于 Web profile；没有 `connection` 服务的 profile 中该行保持 inactive，安装也不会生效。
 - `npm install -g @deepseek-ai/dsh@<version>` 升级 dsh 不会改动 profile，插件继续可用；升级后重启 `dsh web` 即加载新版本。
