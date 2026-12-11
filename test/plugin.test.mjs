@@ -433,6 +433,23 @@ test('a missing captured token offers the form instead of guessing', () => {
   assert.match(response.body, /Enter the launch token/u)
 })
 
+test('without a captured token the printed process-token URL reaches the stock exchange', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  const fixture = aliasFixture()
+  const { nextCalls } = runMiddleware(fixture, fakeRequest('/?token=printed-process-token'))
+  assert.equal(nextCalls, 1)
+})
+
+test('a known wrong token is reported even when no alias is configured', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  captureProcessToken([{ url: 'http://127.0.0.1:3080/?token=process-token' }])
+  const fixture = aliasFixture({ launchToken: '' })
+  const { response, nextCalls } = runMiddleware(fixture, fakeRequest('/?token=wrong'))
+  assert.equal(nextCalls, 0)
+  assert.equal(response.status, 401)
+  assert.match(response.body, /not accepted/u)
+})
+
 test('the alias also answers the index.html document path', () => {
   delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
   captureProcessToken([{ url: 'http://127.0.0.1:3080/?token=process-token' }])

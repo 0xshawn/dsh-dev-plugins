@@ -252,7 +252,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 
    `ClientTransportHooks.ownsHost` 是上游"本页面拥有 Host"的标志，但文档将其保留给自行组装 transport 的 shell，并声明服务端返回的页面从不携带该全局变量。本 bundle 有意设置它来获得 owner 视图：`dsh-client-connection` 据此报告回环视图，但页面仍使用正常的 HTTP + WebSocket 传输。守卫语句不会覆盖真实 shell 提供的 transport，脚本在 shell 入口和全部客户端插件之前执行。
 3. **启动令牌 —— 稳定别名。** dsh 0.3 每个进程随机生成令牌，且没有可固定它的配置。插件监听 `webserver/entry-url` 捕获该令牌，再前置一个 `webserver/request` 监听器：根路径 index 请求只要携带固定的 `DSH_WEB_TOKEN`，就返回 `303` 跳到 `./?token=<进程令牌>`，随后由上游换取会话 Cookie。因此别名跨重启稳定，但不接管认证；进程令牌仍是唯一被接受的凭据。
-4. **登录表单 —— 请求中间件。** 同一个监听器对不带令牌、且 `connection.admit` 返回 `401` 的 GET index 请求返回令牌表单（内容为 HTML 的 `401`）；已认证、不受信任权威、其他令牌与其他方法都交回上游。监听器先于上游令牌交换执行，而上游交换不会调用 `next()`。
+4. **登录表单 —— 请求中间件。** 同一个监听器对不带令牌、且 `connection.admit` 返回 `401` 的 GET index 请求返回令牌表单（内容为 HTML 的 `401`）；不带令牌、不受信任权威与其他方法交回上游；已持 Cookie 的浏览器打开别名 URL 时同样执行跳转。监听器先于上游令牌交换执行，而上游交换不会调用 `next()`。
 
 
 5. **通知 —— 客户端插件。** `package.json` 声明 `dsh.client`（`platform: web`）并导出 `./client`；`dsh-client-modules` 把浏览器 bundle 发给页面。客户端通过 `sessions` 与 `uiSession` 服务订阅 `ctx.uiSession.sessionStatus`，在本地发 Web Notification；`ctx.remote.$on('api-session/error')` 为下一次空闲转变提供失败详情。宿主侧只注入 `config.notifications` 对应的 `__DSH_DEV_PLUGINS_NOTIFY__` 开关。
