@@ -21,6 +21,8 @@ Stock `dsh web` is built for a browser on the same machine. Five things are miss
 
 Authentication is unchanged: the browser still has to exchange the launch token for the signed, authority-bound session cookie, and the Host/Origin fence still runs before every `/api` request. This plugin removes deployment friction; it does not bypass access control.
 
+The bundle does not force the loopback page view. On a proxied page, host-only affordances such as Settings → General → **Open configuration file** stay hidden; every settings page and write still works through the owner-authenticated Remote API.
+
 ## Install
 
 ```sh

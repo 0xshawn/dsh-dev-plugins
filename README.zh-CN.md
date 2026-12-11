@@ -21,6 +21,8 @@
 
 认证机制不变：浏览器仍需用启动令牌换取与权威绑定的签名会话 Cookie，每次 `/api` 请求仍先经过 Host/Origin 围栏。本插件只消除部署摩擦，不新增也不绕过访问控制。
 
+本 bundle 不再强制回环页面视图。经代理的页面上，仅限宿主机的能力（例如设置 → 通用 → **Open configuration file**）保持隐藏；所有设置页与写入仍通过 owner 认证的 Remote API 正常工作。
+
 ## 安装
 
 ```sh
@@ -104,7 +106,7 @@ dsh web --host 127.0.0.1 --port 3080 --no-open
 
 未认证的浏览器直接打开裸部署地址时，会看到一个简单的登录表单，而不是纯文本 `401`。表单把令牌提交回相对的 index 路径（`GET ./?token=...`），因此上游的令牌交换、签名 Cookie、反代挂载前缀和跳转到干净 URL 的逻辑全部照旧。令牌错误时表单重新显示并给出错误提示；令牌正确则完成登录。
 
-只有请求权威已经通过部署的 Host/Origin 围栏（loopback、监听绑定字面量，或 `DSH_DEV_PLUGINS_TRUSTED_HOSTS`/`--trusted-host` 中的权威）时才会返回表单；不受信任的权威仍得到纯文本 `401`，因此 DNS rebinding 或外部主机无法借此收集令牌。令牌仍然出现在查询串里（与打印的 URL 相同），也仍然是唯一凭据；表单没有引入第二套密码存储，也没有绕过认证。若前置代理已有自己的登录页，可设 `loginPage: false` 恢复上游 `401`。
+只有请求权威已经通过部署的 Host/Origin 围栏（loopback、监听绑定字面量，或 `DSH_DEV_PLUGINS_TRUSTED_HOSTS`/`--trusted-host` 中的权威）时才会返回表单；不受信任的权威只会得到上游拒绝（无效令牌为纯文本 `401`，受保护路由为 `403`），因此 DNS rebinding 或外部主机无法借此收集令牌。令牌仍然出现在查询串里（与打印的 URL 相同），也仍然是唯一凭据；表单没有引入第二套密码存储，也没有绕过认证。若前置代理已有自己的登录页，可设 `loginPage: false` 恢复上游 `401`。
 
 ### 反向代理
 
@@ -268,7 +270,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 
 ## 兼容性
 
-- 目标版本为 dsh `0.3.0-alpha.1`（`hapi-deployment` 固定的版本）。两半及登录/统计流程已在隔离的 Web profile 上验证：固定令牌跳转、令牌表单、Cookie 交换、页面加载、统计/输入框/TPS 全局变量、统计面板与设置分区。
+- 目标版本为 dsh `0.3.0-alpha.1`（`hapi-deployment` 固定的版本）。两半及登录/统计流程已在隔离的 Web profile 上验证：固定令牌跳转、令牌表单、Cookie 交换、页面加载、通知/统计/输入框/TPS 全局变量、统计面板与设置分区。
 - 声明范围：`engines.dsh >=0.3.0-0 <0.4.0-0`。不再支持 dsh 0.2.x；0.11.1 是最后一个支持它的版本。插件使用 0.3 的请求中间件、路由 `auth` 策略与 `connection.authentication` 注册表，0.2.x 均不存在。
 - 插件行仅适用于 Web profile；没有 `connection` 服务的 profile 中该行保持 inactive，安装也不会生效。
 - `npm install -g @deepseek-ai/dsh@<version>` 升级 dsh 不会改动 profile，插件继续可用；升级后重启 `dsh web` 即加载新版本。

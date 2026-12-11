@@ -89,6 +89,10 @@ test('Config defaults keep the patch behaviour', () => {
   assert.equal(defaults.feishuSecret.get(), '')
   assert.equal(Config({ feishuWebhook: 'https://example.test/hook' }).feishuWebhook.get(), 'https://example.test/hook')
   assert.equal(typeof defaults.launchToken, 'string', 'launchToken stays out of the settings form')
+  assert.equal('loopback' in defaults, false, 'the loopback switch is gone')
+  // Stale profile patches keep working: unknown keys are preserved and unused.
+  assert.doesNotThrow(() => Config({ loopback: true }))
+  assert.equal(Config({ loopback: true }).loopback, true)
   assert.deepEqual(featureFlags(defaults), {
     loginPage: true,
     notifications: true,
@@ -157,7 +161,7 @@ test('resolveLaunchToken prefers config, then DSH_WEB_TOKEN, then the random tok
 
 test('apply injects the feature switches into the served index', () => {
   const ctx = fakeContext(fakeConnection())
-  apply(ctx, { launchToken: '' })
+  apply(ctx, { launchToken: '', loopback: true })
   assert.equal(ctx.listenerCount('webserver/index-inject'), 1)
   const table = []
   ctx.emit('webserver/index-inject', table, { principal: { kind: 'owner' } })
