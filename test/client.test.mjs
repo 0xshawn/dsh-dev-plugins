@@ -1015,7 +1015,6 @@ test('the settings section exposes one switch per bundle feature', async () => {
     status: 'ready',
     writable: true,
     value: {
-      loopback: true,
       loginPage: true,
       notifications: true,
       statsPage: true,
@@ -1081,15 +1080,15 @@ test('the settings section exposes one switch per bundle feature', async () => {
   }
   const page = components[0]({ t: (key) => key })
   const switches = flatten(page).filter((node) => node.type === 'button' && node.props.role === 'switch')
-  assert.equal(switches.length, 7)
+  assert.equal(switches.length, 6)
   assert.deepEqual(
     switches.map((node) => node.props['aria-label']),
-    ['loopback', 'loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'browserControl'],
+    ['loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'browserControl'],
   )
   assert.equal(switches[0].props['aria-checked'], 'true')
   switches[0].props.onClick()
   await new Promise((resolve) => setImmediate(resolve))
-  assert.deepEqual(calls, [['loopback', false]])
+  assert.deepEqual(calls, [['loginPage', false]])
 
   const inputs = flatten(page).filter((node) => node.type === 'input')
   assert.equal(inputs.length, 2)

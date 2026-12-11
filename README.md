@@ -9,12 +9,11 @@ A growing collection of plugins for the [DeepSeek Harness](https://github.com/de
 
 ## What this fixes
 
-Stock `dsh web` is built for a browser on the same machine. Six things are missing or break when the browser reaches it through another authority:
+Stock `dsh web` is built for a browser on the same machine. Five things are missing or break when the browser reaches it through another authority:
 
 | Problem | Stock dsh | This plugin |
 |---|---|---|
 | `/api` Host/Origin fence | accepts loopback, the listener's bind literal, and `--trusted-host` only; every RPC answers `403` for a proxy authority | appends `DSH_DEV_PLUGINS_TRUSTED_HOSTS` authorities to the same list (`--trusted-host` keeps working) |
-| Page view (`connection.isLoopback`) | derived from `location.hostname`; a proxied page is treated as non-loopback, so host-only settings and the host-document action stay hidden | injects `__DSH_TRANSPORT__ = { ownsHost: true }`, the host-owned transport hook dsh already uses for its desktop shell, so authenticated pages report the loopback view |
 | Launch token | random per process; a restart changes the stamped login URL | keeps the deployment's fixed `DSH_WEB_TOKEN` as a stable alias that redirects to the current process token |
 | First login | opening the bare deployment URL answers a plain `401`, so the token must come from the printed `?token=` URL | serves an HTML token form on the bare URL (`loginPage`, default on) and feeds the submitted token back into the stock exchange |
 | Background attention | a finished session or a pending approval/question stays invisible while the tab is in the background | raises a Web Notification for completion and for pending input (`notifications`, default on) |
@@ -44,7 +43,7 @@ Remove with `dsh plugin --profile web remove dsh-dev-plugins`; the stock behavio
 
 ### Migrating from a source patch
 
-If a deployment currently patches the installed dsh bundles (fixed launch token plus a forced loopback classification), the switch is:
+If a deployment currently patches the installed dsh bundles for a fixed launch token, the switch is:
 
 1. Stop applying the patch in the installer; `npm install -g @deepseek-ai/dsh@<version>` no longer needs a follow-up patch step.
 2. Install this bundle into the `web` profile (above) and restart `dsh web`.
@@ -77,8 +76,6 @@ Override the `dsh-dev-plugins` row in the profile patch (`$DSH_HOME/profiles/web
 ```yaml
 - id: dsh-dev-plugins
   config:
-    # false keeps the stock per-authority page view.
-    loopback: true
     # Stable alias token; empty falls back to DSH_WEB_TOKEN. The per-process
     # token stays authoritative. Prefer DSH_WEB_TOKEN: this file is plain text.
     launchToken: ''
@@ -302,7 +299,7 @@ the settings switch) to remove the pill and the row.
 ### Settings page
 
 Settings → **Dev plugins** is a form with one switch per bundle feature, all on
-by default: loopback page view, token sign-in page, browser notifications, token
+by default: token sign-in page, browser notifications, token
 usage page, recent output speed, composer Enter rewrite, and browser control.
 It also has two Feishu text fields — webhook URL and signature secret — that
 enable the Host-side mirror described above. Writes go through the Host
@@ -425,24 +422,17 @@ uninstalled and the bridge idle (or set `DSH_BROWSER_BRIDGE=0`).
 The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`, and several seams are used.
 
 1. **Trusted hosts — patch layer.** The `connection` row's `trustedHosts` gets the environment list concatenated onto the invocation list. The expression reads `ctx.get('webStartup')`, the service dsh 0.3 publishes for the invocation flags. The Host/Origin fence and the `allowsRemoteAuthorities` classification are then upstream's own.
-2. **Loopback view — index injection.** The host plugin listens to `webserver/index-inject` and adds one inline classic script to the served index:
+2. **Launch token — stable alias.** dsh 0.3 mints a random token per process and exposes no setting that pins it. The plugin listens to `webserver/entry-url` to capture that token, then prepends one `webserver/request` listener: a trusted GET `/` or `/index.html` carrying the fixed `DSH_WEB_TOKEN` receives a `303` to `./?token=<process token>`, and the stock exchange mints the session cookie. `connection.admit` runs before every redirect, so an untrusted authority, a failed credential verifier, and a request carrying no captured token never receive it. The alias therefore survives restarts without owning authentication; the process token remains the only accepted credential.
+3. **Login form — request middleware.** The same listener serves the token form to a trusted, unauthenticated GET index request with no token, and re-renders it with the error state when a token matches neither the alias nor the process token. Requests without a token, untrusted authorities, and other methods follow the stock implementation; an already-authenticated browser that opens the alias URL is redirected like any other alias request. The listener runs before the stock token exchange, which never calls `next()`.
 
-   ```js
-   if (globalThis.__DSH_TRANSPORT__ === void 0) globalThis.__DSH_TRANSPORT__ = { ownsHost: true };
-   ```
-
-   `ClientTransportHooks.ownsHost` is upstream's flag for "this page owns the Host", documented as reserved for a shell that assembles its own transport; upstream also states that served pages never carry the global. This bundle sets it deliberately to obtain owner parity: `dsh-client-connection` reports the loopback view without changing the page's HTTP + WebSocket carrier. The guard leaves any real shell-provided transport untouched, and the script runs before the shell entry and every client plugin.
-3. **Launch token — stable alias.** dsh 0.3 mints a random token per process and exposes no setting that pins it. The plugin listens to `webserver/entry-url` to capture that token, then prepends one `webserver/request` listener: a trusted GET `/` or `/index.html` carrying the fixed `DSH_WEB_TOKEN` receives a `303` to `./?token=<process token>`, and the stock exchange mints the session cookie. `connection.admit` runs before every redirect, so an untrusted authority, a failed credential verifier, and a request carrying no captured token never receive it. The alias therefore survives restarts without owning authentication; the process token remains the only accepted credential.
-4. **Login form — request middleware.** The same listener serves the token form to a trusted, unauthenticated GET index request with no token, and re-renders it with the error state when a token matches neither the alias nor the process token. Requests without a token, untrusted authorities, and other methods follow the stock implementation; an already-authenticated browser that opens the alias URL is redirected like any other alias request. The listener runs before the stock token exchange, which never calls `next()`.
-
-5. **Notifications — client plugin.** `package.json` declares `dsh.client` with
+4. **Notifications — client plugin.** `package.json` declares `dsh.client` with
    `platform: web` and exports `./client`; `dsh-client-modules` serves the
    browser bundle to the page. The client subscribes to
    `ctx.uiSession.sessionStatus` through the `sessions` and `uiSession`
    services and raises local Web Notifications; `ctx.remote.$on('api-session/error')`
    supplies failure details for the next idle transition. The Host only injects
    the `__DSH_DEV_PLUGINS_NOTIFY__` feature flag from `config.notifications`.
-6. **Token statistics — Host route plus client panel.** Each Session log is
+5. **Token statistics — Host route plus client panel.** Each Session log is
    folded into provider usage settlements (`assistant/message`/`assistant/attempt`
    usage samples, replacement and retry aware) and cached per Session id. A
    `session/event` listener marks the Session dirty, so the next request rereads
@@ -452,7 +442,7 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
    browser half registers a `main` panel and a `sidebar.panellist` entry; the
    Host injects `__DSH_DEV_PLUGINS_STATS__` from `config.statsPage`.
 
-7. **Feishu mirror — Host listeners.** `installFeishuNotifier` subscribes to
+6. **Feishu mirror — Host listeners.** `installFeishuNotifier` subscribes to
    `agent/status`, `agent/error`, `session/event` (the `approval/asked` /
    `approval/decided` audit pair), and the `user-questions/request` waterfall.
    An idle transition waits out the 3-second settle; approval, question, and
@@ -464,23 +454,21 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
    notification client never sees either value; the settings page itself reads
    them to edit.
 
-9. **Browser control — MCP bridge plus extension.** The bundle patch inserts a `@deepseek-ai/dsh-mcp-client` row (`mcp-browser`, `serverName: browser`) whose stdio command is the running Node interpreter and whose argument is `bridge/index.js`, resolved from `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/dsh-dev-plugins/`. The bridge serves MCP tools and a localhost WebSocket relay; the MV3 extension connects to the relay, owns `chrome.debugger`, and forwards CDP commands and events. Tool calls and the page content they touch never leave the machine.
+7. **Browser control — MCP bridge plus extension.** The bundle patch inserts a `@deepseek-ai/dsh-mcp-client` row (`mcp-browser`, `serverName: browser`) whose stdio command is the running Node interpreter and whose argument is `bridge/index.js`, resolved from `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/dsh-dev-plugins/`. The bridge serves MCP tools and a localhost WebSocket relay; the MV3 extension connects to the relay, owns `chrome.debugger`, and forwards CDP commands and events. Tool calls and the page content they touch never leave the machine.
 
 ## Security
 
 - **The launch token is the credential.** Anyone holding the printed `?token=` URL can obtain a session cookie and full owner access. Share it deliberately. `DSH_WEB_TOKEN` is a long-lived alias — never commit it — and it redirects to the current process token, which then appears in the browser's address bar and history. Changing the alias and restarting invalidates the old alias URL but does **not** revoke cookies already issued (they live for `cookieMaxAgeDays`, 30 days by default); clear the site's cookies, or remove the browser-session credential record and restart, to revoke them.
 - **Trusted hosts are not authentication.** They only admit the authority to the Host/Origin fence; the signed session cookie still gates every RPC. Never expose the listener port to an untrusted network without TLS and a proxy you control.
-- **Loopback parity is a privilege decision.** It gives authenticated remote browsers the host view and exposes local-only UI affordances such as **Open configuration file**, which opens the settings document in the *host's* editor. Remote browsers already hold owner credentials, but operators who want the stock least-privilege view can set `loopback: false`.
-- **The loopback view goes beyond a documented client contract.** Upstream documents `ownsHost` as reserved for a shell that assembles its own transport and says served pages never carry the global. This bundle sets it anyway; every current dsh consumer reads it only for `isLoopback`, but a future or third-party client plugin could treat it as proof of host ownership. `loopback: false` removes that exposure.
 - **Plain HTTP leaks the token.** Terminate TLS at the proxy or with `--tls-cert/--tls-key`; the upstream guide covers cookie `Secure` behaviour.
 - **The login form does not rate-limit.** It only reveals an input for the same high-entropy launch token the printed URL carries; a proxy-level rate limit is still the right control for exposed endpoints. The form never renders for an authority the Host/Origin fence rejects.
 - **The statistics route exposes usage metadata.** It is authenticated with the same launch-token cookie and trusted-authority fence as `/api`, and it returns only per-workspace and per-day token totals plus workspace paths — never prompts, responses, or tool arguments. Anyone with the owner credential already has the full UI; `statsPage: false` makes the always-registered route answer `404` to authenticated callers.
 - **Feishu settings are credentials.** The webhook URL embeds the bot's hook token and the signature secret authorizes posts to that group. Both live in the profile patch and are readable by anyone holding the owner credential (the settings page shows them, and `dsh --dump-config` prints them verbatim), so protect the profile file and give the bot no privilege beyond posting to the target group. `feishuWebhook: ''` stops delivery immediately.
-- **Do not add a CSP that blocks inline scripts.** The loopback row is an inline classic script; dsh's own boot globals already require inline script permission, but a proxy-injected CSP without `'unsafe-inline'` (or a nonce covering it) silently blocks the row while the page still loads.
+- **Do not add a CSP that blocks inline scripts.** dsh's own boot globals require inline script permission; a proxy-injected CSP without `'unsafe-inline'` (or a nonce covering it) blocks them while the page still loads.
 
 8. **Composer Enter — client capture listener.** The client half installs one capture-phase `keydown` listener on the page document. A plain Enter inside the composer's Lexical editor (`[data-composer-card]` containing `[data-lexical-editor="true"]`) is cancelled and replayed as the Shift+Enter chord the stock composer already maps to a line break; Cmd/Ctrl+Enter still submits. The rewrite is skipped while a slash-command, mention, or file menu (`[data-trigger-menu]`) is open, and during IME composition.
 
-10. **Recent output speed — host projection plus a replaced dock cell.** The Host
+9. **Recent output speed — host projection plus a replaced dock cell.** The Host
    registers a `devPluginsRecentTps` session projection that keeps six minutes
    of settled decode samples (first token, message, provider output tokens),
    folded from the compact assistant streams and pruned against the event clock;
@@ -495,8 +483,8 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 
 - Targets dsh `0.3.0-alpha.1` (the version pinned by `hapi-deployment`). Both
   halves and the login/stats flows were exercised on an isolated Web profile:
-  the fixed-token redirect, the token form, the stats route, the loopback
-  global, and the four injected feature globals.
+  the fixed-token redirect, the token form, the stats route, and the four
+  injected feature globals.
 - Declared range: `engines.dsh >=0.3.0-0 <0.4.0-0`. dsh 0.2.x is no longer
   supported; 0.11.1 remains the last release for it. The plugin uses the 0.3
   request middleware, route `auth` policy, and `connection.authentication`

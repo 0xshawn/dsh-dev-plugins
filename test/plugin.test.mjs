@@ -13,7 +13,6 @@ import {
   inject,
   installTokenAlias,
   loginPageHtml,
-  loopbackIndexRow,
   name,
   resolveDshHome,
   resolveLaunchToken,
@@ -21,10 +20,10 @@ import {
   writeFeatureState,
 } from '../lib/index.js'
 
-/** Read the seven settings-editable switches out of a resolved config. */
+/** Read the six settings-editable switches out of a resolved config. */
 function featureFlags(config) {
   const flags = {}
-  for (const key of ['loopback', 'loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'browserControl']) {
+  for (const key of ['loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'browserControl']) {
     flags[key] = featureEnabled(config, key)
   }
   return flags
@@ -75,7 +74,6 @@ test('Config defaults keep the patch behaviour', () => {
   // Settings pages are served only for volatile fields: the Host filters the
   // entry out of the describe form otherwise, so pin the editable shape here.
   for (const key of [
-    'loopback',
     'loginPage',
     'notifications',
     'feishuWebhook',
@@ -92,7 +90,6 @@ test('Config defaults keep the patch behaviour', () => {
   assert.equal(Config({ feishuWebhook: 'https://example.test/hook' }).feishuWebhook.get(), 'https://example.test/hook')
   assert.equal(typeof defaults.launchToken, 'string', 'launchToken stays out of the settings form')
   assert.deepEqual(featureFlags(defaults), {
-    loopback: true,
     loginPage: true,
     notifications: true,
     statsPage: true,
@@ -104,7 +101,6 @@ test('Config defaults keep the patch behaviour', () => {
   assert.deepEqual(
     featureFlags(
       Config({
-        loopback: false,
         launchToken: 'fixed',
         loginPage: false,
         notifications: false,
@@ -115,7 +111,6 @@ test('Config defaults keep the patch behaviour', () => {
       }),
     ),
     {
-      loopback: false,
       loginPage: false,
       notifications: false,
       statsPage: false,
@@ -131,7 +126,6 @@ test('Config defaults keep the patch behaviour', () => {
     'fixed',
   )
   assert.deepEqual(featureFlags(Config({ notifications: false, statsPage: false })), {
-    loopback: true,
     loginPage: true,
     notifications: false,
     statsPage: false,
@@ -139,7 +133,7 @@ test('Config defaults keep the patch behaviour', () => {
     composerNewline: true,
     browserControl: true,
   })
-  assert.throws(() => Config({ loopback: 'yes' }), /expected boolean/u)
+  assert.throws(() => Config({ loginPage: 'yes' }), /expected boolean/u)
 })
 
 test('feature state resolves the dsh home and writes the browser-control switch', async (t) => {
@@ -161,22 +155,13 @@ test('resolveLaunchToken prefers config, then DSH_WEB_TOKEN, then the random tok
   assert.equal(resolveLaunchToken(undefined, undefined), '')
 })
 
-test('loopbackIndexRow uses the client transport hook with a guard', () => {
-  const row = loopbackIndexRow()
-  assert.equal(row.kind, 'script')
-  assert.equal(row.placement, 'head')
-  assert.match(row.text, /__DSH_TRANSPORT__ === void 0/u)
-  assert.match(row.text, /ownsHost: true/u)
-})
-
-test('apply injects one loopback row into the served index', () => {
+test('apply injects the feature switches into the served index', () => {
   const ctx = fakeContext(fakeConnection())
-  apply(ctx, { loopback: true, launchToken: '' })
+  apply(ctx, { launchToken: '' })
   assert.equal(ctx.listenerCount('webserver/index-inject'), 1)
   const table = []
   ctx.emit('webserver/index-inject', table, { principal: { kind: 'owner' } })
   assert.deepEqual(table, [
-    loopbackIndexRow(),
     { kind: 'global', name: '__DSH_DEV_PLUGINS_NOTIFY__', value: { enabled: true } },
     { kind: 'global', name: '__DSH_DEV_PLUGINS_STATS__', value: { enabled: true } },
     { kind: 'global', name: '__DSH_DEV_PLUGINS_COMPOSER__', value: { enabled: true } },
@@ -200,7 +185,7 @@ test('apply persists the browser-control switch for the bridge to read at boot',
     await rm(home, { recursive: true, force: true })
   })
   const ctx = fakeContext(fakeConnection())
-  apply(ctx, { loopback: true, launchToken: '', browserControl: false })
+  apply(ctx, { launchToken: '', browserControl: false })
   const table = []
   ctx.emit('webserver/index-inject', table, { principal: { kind: 'owner' } })
   assert.deepEqual(
@@ -222,7 +207,7 @@ test('a volatile settings edit refreshes the derived feature state and page glob
     else process.env.DSH_HOME = previous
     await rm(home, { recursive: true, force: true })
   })
-  const live = { browserControl: true, composerNewline: true, loopback: true, notifications: true, statsPage: true, recentTps: true, loginPage: true }
+  const live = { browserControl: true, composerNewline: true, notifications: true, statsPage: true, recentTps: true, loginPage: true }
   const config = Object.fromEntries(Object.keys(live).map((key) => [key, { get: () => live[key] }]))
   const ctx = fakeContext(fakeConnection())
   apply(ctx, { ...config, launchToken: '' })
@@ -239,19 +224,6 @@ test('a volatile settings edit refreshes the derived feature state and page glob
   assert.deepEqual(composer?.value, { enabled: false })
   const recent = table.find((row) => row.name === '__DSH_DEV_PLUGINS_RECENT_TPS__')
   assert.deepEqual(recent?.value, { enabled: false })
-})
-
-test('apply with loopback=false leaves the page authority alone but keeps configuration', () => {
-  const ctx = fakeContext(fakeConnection())
-  apply(ctx, { loopback: false, launchToken: '' })
-  const table = []
-  ctx.emit('webserver/index-inject', table, { principal: { kind: 'owner' } })
-  assert.deepEqual(table, [
-    { kind: 'global', name: '__DSH_DEV_PLUGINS_NOTIFY__', value: { enabled: true } },
-    { kind: 'global', name: '__DSH_DEV_PLUGINS_STATS__', value: { enabled: true } },
-    { kind: 'global', name: '__DSH_DEV_PLUGINS_COMPOSER__', value: { enabled: true } },
-    { kind: 'global', name: '__DSH_DEV_PLUGINS_RECENT_TPS__', value: { enabled: true } },
-  ])
 })
 
 test('bundle patch declares deployment authorities for the /api fence', async () => {
