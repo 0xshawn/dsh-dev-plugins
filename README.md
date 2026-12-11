@@ -14,8 +14,8 @@ Stock `dsh web` is built for a browser on the same machine. Six things are missi
 | Problem | Stock dsh | This plugin |
 |---|---|---|
 | `/api` Host/Origin fence | accepts loopback, the listener's bind literal, and `--trusted-host` only; every RPC answers `403` for a proxy authority | appends `DSH_DEV_PLUGINS_TRUSTED_HOSTS` authorities to the same list (`--trusted-host` keeps working) |
-| Page view (`connection.isLoopback`) | derived from `location.hostname`; a proxied page is treated as non-loopback, so on dsh 0.2.0 settings stay in process-local memory (`settings are unavailable in this browser` on the Models page) and on every version the host-document action is hidden | injects `__DSH_TRANSPORT__ = { ownsHost: true }`, the host-owned transport hook dsh already uses for its desktop shell, so authenticated pages report the loopback view |
-| Launch token | random per process; the only way to find the login URL after a restart is the service log | pins `DSH_WEB_TOKEN` (or plugin config) across restarts |
+| Page view (`connection.isLoopback`) | derived from `location.hostname`; a proxied page is treated as non-loopback, so host-only settings and the host-document action stay hidden | injects `__DSH_TRANSPORT__ = { ownsHost: true }`, the host-owned transport hook dsh already uses for its desktop shell, so authenticated pages report the loopback view |
+| Launch token | random per process; a restart changes the stamped login URL | keeps the deployment's fixed `DSH_WEB_TOKEN` as a stable alias that redirects to the current process token |
 | First login | opening the bare deployment URL answers a plain `401`, so the token must come from the printed `?token=` URL | serves an HTML token form on the bare URL (`loginPage`, default on) and feeds the submitted token back into the stock exchange |
 | Background attention | a finished session or a pending approval/question stays invisible while the tab is in the background | raises a Web Notification for completion and for pending input (`notifications`, default on) |
 | Token usage history | the chat stats strip only shows the open Session; there is no workspace or cross-session view | adds a sidebar **Token usage** page that aggregates provider-billed tokens by workspace and day from the Host's durable session logs (`statsPage`, default on) |
@@ -49,7 +49,7 @@ If a deployment currently patches the installed dsh bundles (fixed launch token 
 1. Stop applying the patch in the installer; `npm install -g @deepseek-ai/dsh@<version>` no longer needs a follow-up patch step.
 2. Install this bundle into the `web` profile (above) and restart `dsh web`.
 3. Keep the deployment's `DSH_WEB_TOKEN`; it is read by the same name. Keep `--trusted-host` or move the authorities to `DSH_DEV_PLUGINS_TRUSTED_HOSTS`.
-4. Confirm the startup line still prints the pinned token: `dsh web: ...?token=<same token>`.
+4. Confirm the startup line prints a token and that `?token=<fixed token>` still opens the page (one redirect to the process token).
 
 ## Configure
 
@@ -58,7 +58,7 @@ If a deployment currently patches the installed dsh bundles (fixed launch token 
 | Variable | Value | Effect |
 |---|---|---|
 | `DSH_DEV_PLUGINS_TRUSTED_HOSTS` | comma-separated bare authorities, e.g. `dsh.example.com,dsh.example.com:8443` | appended to `--trusted-host`; a port-less entry matches any port |
-| `DSH_WEB_TOKEN` | non-empty launch token | pins the login token; empty/unset keeps the random per-process token |
+| `DSH_WEB_TOKEN` | non-empty token alias | the printed and validated credential stays the random per-process token; this value redirects to it, so bookmarks and GET installer probes keep working; empty/unset disables the alias |
 
 Both work in systemd `Environment=`/`EnvironmentFile=`, launchd `EnvironmentVariables`, Docker env, or a shell profile. Keep `--trusted-host` if you prefer flags; the expression appends the environment authorities to the invocation list. Note that a patch layer replaces the whole `connection.config`: if another layer (or a later profile patch) overrides `connection`, restate `trustedHosts` there — otherwise the environment authorities are dropped — and restate any other key you still need, such as `cookieMaxAgeDays` or `recovery`.
 
@@ -79,8 +79,8 @@ Override the `dsh-dev-plugins` row in the profile patch (`$DSH_HOME/profiles/web
   config:
     # false keeps the stock per-authority page view.
     loopback: true
-    # Fixed token; empty falls back to DSH_WEB_TOKEN, then the random token.
-    # Prefer DSH_WEB_TOKEN: profile configuration is plain text.
+    # Stable alias token; empty falls back to DSH_WEB_TOKEN. The per-process
+    # token stays authoritative. Prefer DSH_WEB_TOKEN: this file is plain text.
     launchToken: ''
     # Serve a token entry form when the bare URL is opened without a token
     # or cookie. false restores the stock plain 401.
@@ -116,8 +116,9 @@ wrong token simply re-renders the form with an error; a valid token logs in.
 The form is served only when the request authority already passes the
 deployment's Host/Origin fence (loopback, the bind literal, or a
 `DSH_DEV_PLUGINS_TRUSTED_HOSTS`/`--trusted-host` authority). An untrusted
-authority keeps the plain `401`, so a DNS-rebinding or foreign host cannot
-collect the token. The token still travels in the query string exactly like the
+authority receives the stock refusal instead (a rejected token answers the
+plain `401`, a protected route the `403` fence), so a DNS-rebinding or foreign
+host cannot collect the token or the process-token redirect. The token still travels in the query string exactly like the
 printed URL, and it remains the only credential; the form does not introduce a
 second password store or a bypass. Set `loginPage: false` to restore the stock
 `401` if a deployment fronting the port has its own login page.
@@ -256,8 +257,7 @@ The first request scans the complete history and may take a few seconds; later
 requests reuse a per-Session fold cache that the live `session/event` feed
 invalidates. The page's **Refresh** button forces a full rescan. Usage is
 attributed to the local day of the event that settled the billed sample, so a
-Turn crossing midnight stays on the day it settled. Set `statsPage: false` to
-remove both the sidebar page and its data route.
+Turn crossing midnight stays on the day it settled. Set `statsPage: false` to hide the sidebar page and make the data route answer `404`.
 
 The page reads `GET /dsh-dev-plugins/stats/data?from=<ms>&to=<ms>&tz=<IANA>`
 (`from`/`to` optional, `refresh=1` forces a rescan). The route is read-only and
@@ -424,7 +424,7 @@ uninstalled and the bridge idle (or set `DSH_BROWSER_BRIDGE=0`).
 
 The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`, and several seams are used.
 
-1. **Trusted hosts — patch layer.** The `connection` row's `trustedHosts` gets the environment list concatenated onto the invocation list. The expression reads `ctx.get('webRuntime')` (dsh 0.2.0, which already carries the bind-derived LAN literals and CLI extras) or `ctx.get('webStartup')` (dsh 0.2.1); 0.2.0 provides both services, so runtime must win to keep a wildcard bind's LAN authorities. One patch covers both layouts. The Host/Origin fence and the `allowsRemoteAuthorities` classification are then upstream's own.
+1. **Trusted hosts — patch layer.** The `connection` row's `trustedHosts` gets the environment list concatenated onto the invocation list. The expression reads `ctx.get('webStartup')`, the service dsh 0.3 publishes for the invocation flags. The Host/Origin fence and the `allowsRemoteAuthorities` classification are then upstream's own.
 2. **Loopback view — index injection.** The host plugin listens to `webserver/index-inject` and adds one inline classic script to the served index:
 
    ```js
@@ -432,8 +432,8 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
    ```
 
    `ClientTransportHooks.ownsHost` is upstream's flag for "this page owns the Host", documented as reserved for a shell that assembles its own transport; upstream also states that served pages never carry the global. This bundle sets it deliberately to obtain owner parity: `dsh-client-connection` reports the loopback view without changing the page's HTTP + WebSocket carrier. The guard leaves any real shell-provided transport untouched, and the script runs before the shell entry and every client plugin.
-3. **Launch token — service field.** The plugin waits for `ctx.connection` and sets `connection.browserAuth.launchToken` before the loader settles, so both the printed authenticated URL and token validation use the pinned value. If a future dsh version hides that field, the plugin fails loudly instead of silently printing a random URL.
-4. **Login form — index authorization.** The plugin wraps `connection.authorizeIndex`, the seam `dsh-host-frontend-static` calls before serving the index. Unauthenticated GET index requests from a trusted authority get the token form (`401` with HTML); requests that are authenticated, carry a valid token, come from an untrusted authority, or use another method delegate to the stock implementation. The wrapper is restored on plugin disposal. If a future dsh version drops that method, the form is silently disabled and the stock `401` remains.
+3. **Launch token — stable alias.** dsh 0.3 mints a random token per process and exposes no setting that pins it. The plugin listens to `webserver/entry-url` to capture that token, then prepends one `webserver/request` listener: a trusted GET `/` or `/index.html` carrying the fixed `DSH_WEB_TOKEN` receives a `303` to `./?token=<process token>`, and the stock exchange mints the session cookie. `connection.admit` runs before every redirect, so an untrusted authority, a failed credential verifier, and a request carrying no captured token never receive it. The alias therefore survives restarts without owning authentication; the process token remains the only accepted credential.
+4. **Login form — request middleware.** The same listener serves the token form to a trusted, unauthenticated GET index request with no token, and re-renders it with the error state when a token matches neither the alias nor the process token. Requests without a token, untrusted authorities, and other methods follow the stock implementation; an already-authenticated browser that opens the alias URL is redirected like any other alias request. The listener runs before the stock token exchange, which never calls `next()`.
 
 5. **Notifications — client plugin.** `package.json` declares `dsh.client` with
    `platform: web` and exports `./client`; `dsh-client-modules` serves the
@@ -447,8 +447,8 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
    usage samples, replacement and retry aware) and cached per Session id. A
    `session/event` listener marks the Session dirty, so the next request rereads
    only what changed. The Host registers the exact route
-   `/dsh-dev-plugins/stats/data` on `ctx.webServer` and guards it with
-   `connection.isTrusted` and `connection.browserAuth.isAuthenticated`. The
+   `/dsh-dev-plugins/stats/data` on `ctx.webServer` with `auth: 'required'`, so
+   admission applies the stock Host/Origin fence and credential provider. The
    browser half registers a `main` panel and a `sidebar.panellist` entry; the
    Host injects `__DSH_DEV_PLUGINS_STATS__` from `config.statsPage`.
 
@@ -468,13 +468,13 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 
 ## Security
 
-- **The launch token is the credential.** Anyone holding the printed `?token=` URL can obtain a session cookie and full owner access. Share it deliberately. A pinned token is a long-lived credential — never commit it. Changing `DSH_WEB_TOKEN` and restarting invalidates the old URL but does **not** revoke cookies already issued (they live for `cookieMaxAgeDays`, 30 days by default); clear the site's cookies, or remove the browser-session credential record and restart, to revoke them.
+- **The launch token is the credential.** Anyone holding the printed `?token=` URL can obtain a session cookie and full owner access. Share it deliberately. `DSH_WEB_TOKEN` is a long-lived alias — never commit it — and it redirects to the current process token, which then appears in the browser's address bar and history. Changing the alias and restarting invalidates the old alias URL but does **not** revoke cookies already issued (they live for `cookieMaxAgeDays`, 30 days by default); clear the site's cookies, or remove the browser-session credential record and restart, to revoke them.
 - **Trusted hosts are not authentication.** They only admit the authority to the Host/Origin fence; the signed session cookie still gates every RPC. Never expose the listener port to an untrusted network without TLS and a proxy you control.
-- **Loopback parity is a privilege decision.** On dsh 0.2.0 it makes settings host-backed for authenticated remote browsers; on every version it exposes local-only UI affordances such as **Open configuration file**, which opens the settings document in the *host's* editor. Remote browsers already hold owner credentials, but operators who want the stock least-privilege view can set `loopback: false`.
+- **Loopback parity is a privilege decision.** It gives authenticated remote browsers the host view and exposes local-only UI affordances such as **Open configuration file**, which opens the settings document in the *host's* editor. Remote browsers already hold owner credentials, but operators who want the stock least-privilege view can set `loopback: false`.
 - **The loopback view goes beyond a documented client contract.** Upstream documents `ownsHost` as reserved for a shell that assembles its own transport and says served pages never carry the global. This bundle sets it anyway; every current dsh consumer reads it only for `isLoopback`, but a future or third-party client plugin could treat it as proof of host ownership. `loopback: false` removes that exposure.
 - **Plain HTTP leaks the token.** Terminate TLS at the proxy or with `--tls-cert/--tls-key`; the upstream guide covers cookie `Secure` behaviour.
 - **The login form does not rate-limit.** It only reveals an input for the same high-entropy launch token the printed URL carries; a proxy-level rate limit is still the right control for exposed endpoints. The form never renders for an authority the Host/Origin fence rejects.
-- **The statistics route exposes usage metadata.** It is authenticated with the same launch-token cookie and trusted-authority fence as `/api`, and it returns only per-workspace and per-day token totals plus workspace paths — never prompts, responses, or tool arguments. Anyone with the owner credential already has the full UI; `statsPage: false` removes the route.
+- **The statistics route exposes usage metadata.** It is authenticated with the same launch-token cookie and trusted-authority fence as `/api`, and it returns only per-workspace and per-day token totals plus workspace paths — never prompts, responses, or tool arguments. Anyone with the owner credential already has the full UI; `statsPage: false` makes the always-registered route answer `404` to authenticated callers.
 - **Feishu settings are credentials.** The webhook URL embeds the bot's hook token and the signature secret authorizes posts to that group. Both live in the profile patch and are readable by anyone holding the owner credential (the settings page shows them, and `dsh --dump-config` prints them verbatim), so protect the profile file and give the bot no privilege beyond posting to the target group. `feishuWebhook: ''` stops delivery immediately.
 - **Do not add a CSP that blocks inline scripts.** The loopback row is an inline classic script; dsh's own boot globals already require inline script permission, but a proxy-injected CSP without `'unsafe-inline'` (or a nonce covering it) silently blocks the row while the page still loads.
 
@@ -493,15 +493,17 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 
 ## Compatibility
 
-- The recent-output-speed pill and its dialog row were checked against dsh
-  `0.2.2-rc.4` (the version pinned by `hapi-deployment`) in the live Web UI; the
-  slot registration and switch wiring are covered by `npm test`.
-- Tested against dsh `0.2.2-rc.1` (both halves on all three deployed endpoints; the login and settings flows were exercised on the workstation origin and its `:9443` proxy), `0.2.1-rc.2`, `0.2.1-rc.3`, and `0.2.0-rc.2` (Web profile).
-- Declared range: `engines.dsh >=0.2.0-0 <0.3.0-0`. dsh 0.1.x is not supported or tested, and dsh 0.3.x stays outside the range until the plugin is verified against it. dsh 0.2.2 evaluates the range with prereleases participating, so `0.2.2-rc.1` passes the compatibility gate without a version exemption (install and boot share that evaluator).
-- On dsh 0.2.0 a profile-level wildcard bind (`webserver.host: 0.0.0.0`) derives LAN authorities; the patch preserves them, so the printed LAN URL works without extra trusted-host entries.
+- Targets dsh `0.3.0-alpha.1` (the version pinned by `hapi-deployment`). Both
+  halves and the login/stats flows were exercised on an isolated Web profile:
+  the fixed-token redirect, the token form, the stats route, the loopback
+  global, and the four injected feature globals.
+- Declared range: `engines.dsh >=0.3.0-0 <0.4.0-0`. dsh 0.2.x is no longer
+  supported; 0.11.1 remains the last release for it. The plugin uses the 0.3
+  request middleware, route `auth` policy, and `connection.authentication`
+  registry, none of which exist in 0.2.x.
 - The plugin row is Web-profile only; in a profile without a `connection` service the row stays inactive, so installing it there achieves nothing.
 - `npm install -g @deepseek-ai/dsh@<version>` replaces the dsh install but not the profile: the plugin keeps working after a dsh upgrade. Restart `dsh web` to load a new dsh version.
-- The token seam reads `connection.browserAuth.launchToken`. If dsh changes that shape, the plugin throws at boot when a token is configured; unset the token or update the plugin.
+- The alias seam depends on the `webserver/entry-url` rows carrying the process token and on `webserver/request` remaining a waterfall. If either changes, the alias redirect is skipped and the printed process-token URL keeps working; the plugin no longer fails boot when a fixed token is configured.
 - Browser control needs Chrome 120+ with the extension loaded unpacked. The `debugger` permission shows Chrome's automation banner while a tab is attached. On a headless server there is no Chrome, so the bridge stays idle and the tools fail with `bridge_disconnected`.
 - The patch resolves `bridge/index.js` from `$DSH_HOME` and `$DSH_PROFILE`; a host that launches `dsh web` without those environment variables falls back to `~/.dsh` and the `web` profile. A different profile name therefore needs the variable set (the stock CLI exports both).
 - The replaced composer pill depends on the `conversation.composer.dock` list
@@ -512,11 +514,11 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
   Chat nodes, whose `firstTokenTime` is null for older history, so it may stay
   hidden in long Sessions.
 - The composer Enter rewrite depends on dsh-internal DOM markers (`[data-composer-card]`, `[data-lexical-editor="true"]`, `[data-trigger-menu]`). If a future dsh release renames them, the listener finds no composer and silently no-ops, restoring stock Enter-sends; it never breaks the page.
-- The login form wraps `connection.authorizeIndex` and reads `browserAuth.isAuthenticated`. If a future dsh version removes either, the form is skipped and the bare URL answers the stock plain `401`; the rest of the plugin keeps working.
+- The login form and token alias rely on `connection.admit` and the `webserver/request` waterfall. If either is absent, the middleware delegates to the stock `401` and the rest of the plugin keeps working.
 - Feishu delivery needs `agent/status`, `agent/error`, the `session/event` approval audit pair, and the `user-questions/request` waterfall. If a future dsh version drops one, that event class stays silent while the browser half keeps working. The Host must reach the webhook over HTTPS (loopback HTTP is allowed for tests); messages are not retried, and the settings are stored in plain text in the profile patch.
-- Browser notifications need the client module system plus `ctx.uiSession.sessionStatus` and `ctx.sessions`; if a future dsh version drops either, the client half stays inert while the Host half keeps working. The page must stay open for notifications; there is no service worker or push subscription. the client session list projects the raw `parentSessionId` field onto rows as `parentId`; both shapes suppress a row that carries a parent link, so subagent rows stop notifying.
+- Browser notifications resolve the nested `uiSession.sessionStatus` inside `ctx.inject`; when it is absent only notifications stay off, while the stats panel, TPS pill, settings section, and composer rewrite keep running. `ctx.sessions` remains required by the notification subscription. The page must stay open for notifications; there is no service worker or push subscription. the client session list projects the raw `parentSessionId` field onto rows as `parentId`; both shapes suppress a row that carries a parent link, so subagent rows stop notifying.
 - Token statistics need `ctx.sessionQuery` (`listSessions` and `readSession`), `ctx.workspaceRegistry` (optional; an absent registry falls back to per-directory grouping), and `ctx.webServer.register`. When the session query service is missing, the data route answers `503` and the panel shows its load error.
-- The pin runs once at startup. A host-plugin reload (HMR) can rebuild the Connection service from dsh's cached per-process token and will not reprint the startup URL; restart `dsh web` after changing the token or the dsh version.
+- The alias token is captured once from the startup entry URL. A host-plugin reload keeps the captured value; a `dsh web` restart minted a new process token, so restart reprints the new URL and the alias follows it.
 
 ## Development
 

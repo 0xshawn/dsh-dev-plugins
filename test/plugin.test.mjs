@@ -8,13 +8,13 @@ import {
   apply,
   Config,
   featureEnabled,
+  captureProcessToken,
   featureStatePath,
   inject,
-  installLoginPage,
+  installTokenAlias,
   loginPageHtml,
   loopbackIndexRow,
   name,
-  pinLaunchToken,
   resolveDshHome,
   resolveLaunchToken,
   tokenMatches,
@@ -67,7 +67,7 @@ function fakeConnection() {
 
 test('plugin metadata follows the Cordis plugin shape', () => {
   assert.equal(name, 'dsh-dev-plugins')
-  assert.deepEqual(inject, ['connection'])
+  assert.deepEqual(inject, ['connection', 'connection.authentication'])
 })
 
 test('Config defaults keep the patch behaviour', () => {
@@ -254,53 +254,12 @@ test('apply with loopback=false leaves the page authority alone but keeps config
   ])
 })
 
-test('apply does not touch the launch token when none is configured', () => {
-  const connection = fakeConnection()
-  apply(fakeContext(connection), { loopback: false, launchToken: '' })
-  assert.equal(connection.browserAuth.launchToken, 'random-process-token')
-})
-
-test('apply pins the configured launch token', () => {
-  const connection = fakeConnection()
-  apply(fakeContext(connection), { loopback: false, launchToken: 'pinned-token' })
-  assert.equal(connection.browserAuth.launchToken, 'pinned-token')
-})
-
-test('apply falls back to DSH_WEB_TOKEN', () => {
-  const previous = process.env.DSH_WEB_TOKEN
-  process.env.DSH_WEB_TOKEN = 'env-token'
-  try {
-    const connection = fakeConnection()
-    apply(fakeContext(connection), { loopback: false, launchToken: '' })
-    assert.equal(connection.browserAuth.launchToken, 'env-token')
-  } finally {
-    if (previous === undefined) delete process.env.DSH_WEB_TOKEN
-    else process.env.DSH_WEB_TOKEN = previous
-  }
-})
-
-test('pinLaunchToken fails loudly on an unsupported dsh version', () => {
-  assert.throws(() => pinLaunchToken(undefined, 'token'), /does not expose the Connection launch token/u)
-  assert.throws(() => pinLaunchToken({}, 'token'), /does not expose the Connection launch token/u)
-  assert.throws(
-    () => pinLaunchToken({ browserAuth: { launchToken: 42 } }, 'token'),
-    /does not expose the Connection launch token/u,
-  )
-})
-
-test('pinLaunchToken surfaces a read-only token field', () => {
-  const connection = {
-    browserAuth: Object.freeze({ launchToken: 'random-process-token' }),
-  }
-  assert.throws(() => pinLaunchToken(connection, 'token'), /read-only in this dsh version/u)
-})
-
 test('bundle patch declares deployment authorities for the /api fence', async () => {
   const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
   assert.match(patch, /id: connection/u)
   assert.match(patch, /DSH_DEV_PLUGINS_TRUSTED_HOSTS/u)
   assert.match(patch, /ctx\.get\('webStartup'\)/u)
-  assert.match(patch, /ctx\.get\('webRuntime'\)/u)
+  assert.doesNotMatch(patch, /webRuntime/u)
   assert.match(patch, /name: dsh-dev-plugins/u)
 })
 
@@ -318,20 +277,7 @@ function evaluatePatch(expression, services, env) {
   return new Function('ctx', 'process', `return (${expression})`)(ctx, { env })
 }
 
-test('bundle patch keeps 0.2.0 bind-derived LAN authorities when both services exist', async () => {
-  const expression = await patchTrustedHostsExpression()
-  const startup = { trustedHosts: ['cli.example.test'] }
-  const runtime = { trustedHosts: ['192.168.1.202', 'cli.example.test'] }
-
-  // dsh 0.2.0 provides webStartup AND webRuntime; webRuntime carries the LAN
-  // literals the wildcard bind derived and already includes the CLI extras.
-  assert.deepEqual(evaluatePatch(expression, { webStartup: startup, webRuntime: runtime }, {}), [
-    '192.168.1.202',
-    'cli.example.test',
-  ])
-})
-
-test('bundle patch keeps 0.2.1 invocation authorities', async () => {
+test('bundle patch keeps the invocation authorities', async () => {
   const expression = await patchTrustedHostsExpression()
   const startup = { trustedHosts: ['cli.example.test'] }
   assert.deepEqual(evaluatePatch(expression, { webStartup: startup }, {}), ['cli.example.test'])
@@ -362,35 +308,58 @@ function fakeResponse() {
   return response
 }
 
-function loginFixture(options = {}) {
-  const originalCalls = []
-  const connection = {
-    browserAuth: {
-      launchToken: options.launchToken ?? 'correct-token',
-      isAuthenticated: () => options.authenticated ?? false,
-    },
-    isTrusted: () => options.trusted ?? true,
-    authorizeIndex: (request, response) => {
-      originalCalls.push({ request, response })
-      response.original = true
-      return true
-    },
-  }
-  const disposers = []
-  const ctx = {
-    get: (service) => (service === 'webServer' ? { protocol: options.protocol ?? 'http:' } : undefined),
-    effect: (callback) => {
-      disposers.push(callback())
-    },
-  }
-  const installed = installLoginPage(ctx, connection, {
-    loginPage: options.loginPage ?? true,
-  })
-  return { connection, ctx, disposers, installed, originalCalls }
+function fakeRequest(url = '/', method = 'GET', headers = {}) {
+  return { url, method, headers }
 }
 
-function fakeRequest(url = '/', method = 'GET') {
-  return { url, method, headers: {} }
+/** Context whose `inject` callback captures the request middleware. */
+function middlewareContext(connection) {
+  const state = { handler: undefined, prepend: false, listeners: new Map() }
+  const ctx = {
+    get: (service) => (service === 'connection' ? connection : undefined),
+    on: (event, listener) => {
+      const bucket = state.listeners.get(event) ?? []
+      bucket.push(listener)
+      state.listeners.set(event, bucket)
+    },
+    emit: (event, ...args) => {
+      for (const listener of state.listeners.get(event) ?? []) listener(...args)
+    },
+    listenerCount: (event) => (state.listeners.get(event) ?? []).length,
+    inject: (services, callback) => {
+      if (!services.includes('webServer')) return
+      callback({
+        on: (event, listener, options) => {
+          if (event !== 'webserver/request') return
+          state.handler = listener
+          state.prepend = options?.prepend === true
+        },
+      })
+    },
+  }
+  return { ctx, state }
+}
+
+function aliasFixture(options = {}) {
+  const connection = {
+    admit: () => options.admission ?? { rejection: 401 },
+  }
+  const { ctx, state } = middlewareContext(connection)
+  const installed = installTokenAlias(ctx, connection, {
+    loginPage: options.loginPage ?? true,
+    launchToken: options.launchToken ?? 'fixed-token',
+  })
+  return { connection, ctx, state, installed }
+}
+
+/** Run the captured middleware once; `next` records whether it was reached. */
+function runMiddleware(fixture, request) {
+  const response = fakeResponse()
+  let nextCalls = 0
+  const handled = fixture.state.handler(request, response, () => {
+    nextCalls += 1
+  })
+  return { response, nextCalls, handled }
 }
 
 test('tokenMatches compares exact tokens', () => {
@@ -409,169 +378,172 @@ test('loginPageHtml renders the token form and error state', () => {
   assert.match(loginPageHtml(true), /not accepted/u)
 })
 
-test('login page serves a 401 form to unauthenticated browsers', () => {
-  const fixture = loginFixture()
+test('captureProcessToken reads the token from the entry URL rows', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  assert.equal(
+    captureProcessToken([{ label: 'dsh web', url: 'http://127.0.0.1:3080/?token=process-token', open: true }]),
+    'process-token',
+  )
+  assert.equal(captureProcessToken([]), '')
+  assert.equal(captureProcessToken([{ url: 'not a url' }]), '')
+})
+
+test('the fixed token redirects to the process token', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  captureProcessToken([{ url: 'http://127.0.0.1:3080/?token=process-token' }])
+  const fixture = aliasFixture()
   assert.equal(fixture.installed, true)
-  const response = fakeResponse()
-  const result = fixture.connection.authorizeIndex(fakeRequest('/'), response)
-  assert.equal(result, false)
-  assert.equal(fixture.originalCalls.length, 0)
+  assert.equal(fixture.state.prepend, true)
+  const { response, nextCalls, handled } = runMiddleware(fixture, fakeRequest('/?token=fixed-token'))
+  assert.equal(handled, false)
+  assert.equal(nextCalls, 0)
+  assert.equal(response.status, 303)
+  assert.equal(response.headers.location, './?token=process-token')
+})
+
+test('a token equal to the process token keeps the stock exchange', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  captureProcessToken([{ url: 'http://127.0.0.1:3080/?token=process-token' }])
+  const fixture = aliasFixture({ launchToken: 'process-token' })
+  const { nextCalls } = runMiddleware(fixture, fakeRequest('/?token=process-token'))
+  assert.equal(nextCalls, 1)
+})
+
+test('a rejected token re-renders the form with the error state', () => {
+  const fixture = aliasFixture()
+  const { response, nextCalls } = runMiddleware(fixture, fakeRequest('/?token=wrong'))
+  assert.equal(nextCalls, 0)
+  assert.equal(response.status, 401)
+  assert.match(response.body, /not accepted/u)
+})
+
+test('an untrusted authority never receives the alias redirect', () => {
+  const fixture = aliasFixture({ admission: { rejection: 403 } })
+  const { response, nextCalls } = runMiddleware(fixture, fakeRequest('/?token=fixed-token'))
+  assert.equal(nextCalls, 1)
+  assert.equal(response.status, undefined)
+})
+
+test('a missing captured token offers the form instead of guessing', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  const fixture = aliasFixture()
+  const { response, nextCalls } = runMiddleware(fixture, fakeRequest('/?token=fixed-token'))
+  assert.equal(nextCalls, 0)
+  assert.equal(response.status, 401)
+  assert.match(response.body, /Enter the launch token/u)
+})
+
+test('without a captured token the printed process-token URL reaches the stock exchange', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  const fixture = aliasFixture()
+  const { nextCalls } = runMiddleware(fixture, fakeRequest('/?token=printed-process-token'))
+  assert.equal(nextCalls, 1)
+})
+
+test('a known wrong token is reported even when no alias is configured', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  captureProcessToken([{ url: 'http://127.0.0.1:3080/?token=process-token' }])
+  const fixture = aliasFixture({ launchToken: '' })
+  const { response, nextCalls } = runMiddleware(fixture, fakeRequest('/?token=wrong'))
+  assert.equal(nextCalls, 0)
+  assert.equal(response.status, 401)
+  assert.match(response.body, /not accepted/u)
+})
+
+test('the alias also answers the index.html document path', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  captureProcessToken([{ url: 'http://127.0.0.1:3080/?token=process-token' }])
+  const fixture = aliasFixture()
+  const { response } = runMiddleware(fixture, fakeRequest('/index.html?token=fixed-token'))
+  assert.equal(response.status, 303)
+  assert.equal(response.headers.location, './?token=process-token')
+})
+
+test('captureProcessToken prefers the dsh web row and this origin', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  const token = captureProcessToken(
+    [
+      { label: 'invite', url: 'http://elsewhere.test/?token=foreign' },
+      { label: 'dsh web', url: 'http://127.0.0.1:3080/?token=process-token' },
+    ],
+    'http://127.0.0.1:3080',
+  )
+  assert.equal(token, 'process-token')
+  assert.equal(
+    captureProcessToken([{ url: 'http://elsewhere.test/?token=foreign' }], 'http://127.0.0.1:3080'),
+    '',
+  )
+})
+
+test('an unauthenticated browser receives the token form', () => {
+  const fixture = aliasFixture({ admission: { rejection: 401 } })
+  const { response, nextCalls } = runMiddleware(fixture, fakeRequest('/'))
+  assert.equal(nextCalls, 0)
   assert.equal(response.status, 401)
   assert.match(response.headers['content-type'], /text\/html/u)
   assert.match(response.headers['content-security-policy'], /form-action 'self'/u)
   assert.match(response.body, /Enter the launch token/u)
 })
 
-test('login page reports a rejected token', () => {
-  const fixture = loginFixture()
-  const response = fakeResponse()
-  fixture.connection.authorizeIndex(fakeRequest('/?token=wrong'), response)
-  assert.equal(response.status, 401)
-  assert.match(response.body, /not accepted/u)
-})
-
 test('an authenticated browser keeps the stock index path', () => {
-  const fixture = loginFixture({ authenticated: true })
-  const response = fakeResponse()
-  fixture.connection.authorizeIndex(fakeRequest('/'), response)
-  assert.equal(fixture.originalCalls.length, 1)
-  assert.equal(response.body, undefined)
-})
-
-test('a valid token keeps the stock token exchange', () => {
-  const fixture = loginFixture()
-  const response = fakeResponse()
-  fixture.connection.authorizeIndex(fakeRequest('/?token=correct-token'), response)
-  assert.equal(fixture.originalCalls.length, 1)
-})
-
-test('a valid token on a mounted index request redirects to the directory root', () => {
-  const fixture = loginFixture()
-  const response = fakeResponse()
-  fixture.connection.authorizeIndex(fakeRequest('/index.html?token=correct-token'), response)
-  assert.equal(fixture.originalCalls.length, 0)
-  assert.equal(response.status, 303)
-  assert.equal(response.headers.location, './?token=correct-token')
+  const fixture = aliasFixture({ admission: { peer: {} } })
+  const { nextCalls } = runMiddleware(fixture, fakeRequest('/'))
+  assert.equal(nextCalls, 1)
 })
 
 test('an untrusted authority keeps the stock behavior', () => {
-  const fixture = loginFixture({ trusted: false })
-  const response = fakeResponse()
-  fixture.connection.authorizeIndex(fakeRequest('/'), response)
-  assert.equal(fixture.originalCalls.length, 1)
-  assert.equal(response.status, undefined)
+  const fixture = aliasFixture({ admission: { rejection: 403 } })
+  const { nextCalls } = runMiddleware(fixture, fakeRequest('/'))
+  assert.equal(nextCalls, 1)
 })
 
 test('non-GET requests keep the stock behavior', () => {
-  const fixture = loginFixture()
-  const response = fakeResponse()
-  fixture.connection.authorizeIndex(fakeRequest('/', 'HEAD'), response)
-  assert.equal(fixture.originalCalls.length, 1)
+  const fixture = aliasFixture()
+  const { nextCalls } = runMiddleware(fixture, fakeRequest('/', 'HEAD'))
+  assert.equal(nextCalls, 1)
 })
 
-test('a re-applied login config updates already installed wrappers', () => {
-  const fixture = loginFixture()
-  assert.equal(fixture.installed, true)
+test('loginPage: false keeps the stock 401', () => {
+  const fixture = aliasFixture({ loginPage: false })
+  const { nextCalls } = runMiddleware(fixture, fakeRequest('/'))
+  assert.equal(nextCalls, 1)
+})
+
+test('a re-applied login config updates the installed middleware', () => {
+  const fixture = aliasFixture()
   try {
-    const first = fakeResponse()
-    fixture.connection.authorizeIndex(fakeRequest('/'), first)
-    assert.equal(first.status, 401)
-    assert.equal(fixture.originalCalls.length, 0)
-    installLoginPage(fixture.ctx, fixture.connection, { loginPage: false })
-    const second = fakeResponse()
-    fixture.connection.authorizeIndex(fakeRequest('/'), second)
-    assert.equal(fixture.originalCalls.length, 1)
-    assert.equal(second.status, undefined)
+    assert.equal(runMiddleware(fixture, fakeRequest('/')).response.status, 401)
+    installTokenAlias(fixture.ctx, fixture.connection, { loginPage: false })
+    assert.equal(runMiddleware(fixture, fakeRequest('/')).nextCalls, 1)
   } finally {
     delete globalThis[Symbol.for('dsh-dev-plugins/login-page-state')]
   }
 })
 
-test('a volatile login config updates the installed wrapper without stacking', () => {
-  const fixture = loginFixture()
-  const installed = fixture.connection.authorizeIndex
-  try {
-    const live = { loginPage: true }
-    const config = { loginPage: { get: () => live.loginPage } }
-    installLoginPage(fixture.ctx, fixture.connection, config)
-    assert.equal(fixture.connection.authorizeIndex, installed)
-    live.loginPage = false
-    installLoginPage(fixture.ctx, fixture.connection, config)
-    assert.equal(fixture.connection.authorizeIndex, installed)
-    fixture.connection.authorizeIndex(fakeRequest('/'), fakeResponse())
-    assert.equal(fixture.originalCalls.length, 1)
-  } finally {
-    delete globalThis[Symbol.for('dsh-dev-plugins/login-page-state')]
-  }
-})
-
-test('the login wrapper restores the stock handler after the last disposal', () => {
-  const fixture = loginFixture()
-  const wrapper = fixture.connection.authorizeIndex
-  const stock = wrapper[Symbol.for('dsh-dev-plugins/login-page-original')]
-  try {
-    installLoginPage(fixture.ctx, fixture.connection, { loginPage: true })
-    assert.equal(fixture.disposers.length, 2)
-    fixture.disposers[0]()
-    assert.equal(fixture.connection.authorizeIndex, wrapper)
-    fixture.disposers[1]()
-    assert.equal(fixture.connection.authorizeIndex, stock)
-  } finally {
-    delete globalThis[Symbol.for('dsh-dev-plugins/login-page-state')]
-  }
-})
-
-test('loginPage: false delegates to the stock authorizeIndex', () => {
-  const fixture = loginFixture({ loginPage: false })
-  assert.equal(fixture.installed, true)
-  assert.notEqual(fixture.connection.authorizeIndex.name, 'authorizeIndex')
-  fixture.connection.authorizeIndex(fakeRequest('/'), fakeResponse())
-  assert.equal(fixture.originalCalls.length, 1)
-})
-
-test('a volatile config update refreshes the live login switch', () => {
+test('a volatile login config updates the live switch', () => {
   const live = { loginPage: true }
-  const config = {
-    launchToken: '',
-    loginPage: { get: () => live.loginPage },
-    loopback: { get: () => true },
-    notifications: { get: () => true },
-    statsPage: { get: () => true },
-    composerNewline: { get: () => true },
-    browserControl: { get: () => true },
-  }
-  let calls = 0
-  const connection = {
-    browserAuth: { launchToken: 'token', isAuthenticated: () => false },
-    isTrusted: () => true,
-    authorizeIndex: () => {
-      calls += 1
-    },
-  }
-  const ctx = fakeContext(connection)
-  ctx.effect = (callback) => callback()
+  const fixture = aliasFixture()
+  const config = { launchToken: 'fixed-token', loginPage: { get: () => live.loginPage } }
   try {
-    apply(ctx, config)
-    assert.notEqual(connection.authorizeIndex.name, 'authorizeIndex')
+    installTokenAlias(fixture.ctx, fixture.connection, config)
+    assert.equal(runMiddleware(fixture, fakeRequest('/')).response.status, 401)
     live.loginPage = false
-    ctx.emit('loader/volatile-update', [])
-    connection.authorizeIndex(fakeRequest('/'), fakeResponse())
-    assert.equal(calls, 1)
+    installTokenAlias(fixture.ctx, fixture.connection, config)
+    assert.equal(runMiddleware(fixture, fakeRequest('/')).nextCalls, 1)
   } finally {
     delete globalThis[Symbol.for('dsh-dev-plugins/login-page-state')]
   }
 })
 
-test('plugin disposal restores the stock authorizeIndex', () => {
-  const fixture = loginFixture()
-  const installed = fixture.connection.authorizeIndex
-  assert.equal(fixture.installed, true)
-  fixture.disposers[0]()
-  assert.notEqual(fixture.connection.authorizeIndex, installed)
-  assert.equal(fixture.connection.authorizeIndex.name, 'authorizeIndex')
-})
-
-test('login page is skipped on a Connection service without browser auth', () => {
-  const ctx = { get: () => undefined, effect: () => {} }
-  assert.equal(installLoginPage(ctx, {}, { loginPage: true }), false)
+test('the entry-url listener captures the process token', async () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  const fixture = aliasFixture()
+  assert.equal(fixture.ctx.listenerCount('webserver/entry-url'), 1)
+  fixture.ctx.emit('webserver/entry-url', 'http://127.0.0.1:3080', [
+    { label: 'dsh web', url: 'http://127.0.0.1:3080/?token=late-token', open: true },
+  ])
+  // The listener defers capture until every synchronous entry-url listener ran.
+  await new Promise((resolve) => setImmediate(resolve))
+  const { response } = runMiddleware(fixture, fakeRequest('/?token=fixed-token'))
+  assert.equal(response.headers.location, './?token=late-token')
 })
