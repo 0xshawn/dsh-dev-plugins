@@ -19,9 +19,9 @@ Support dsh 0.3 (`0.3.0-alpha.1`) and keep the deployment's fixed login URL.
 - The token-statistics route registers with `auth: 'required'` instead of
   re-checking `browserAuth.isAuthenticated`; the route answered `401` to every
   request on dsh 0.3.
-- The client row injects the nested `uiSession.sessionStatus` service that dsh
-  0.3 split out of `uiSession`; notifications stay enabled instead of failing
-  activation.
+- The notification subscription resolves the nested `uiSession.sessionStatus`
+  service that dsh 0.3 split out of `uiSession` inside `ctx.inject`, so a host
+  without it loses notifications only, not the rest of the client bundle.
 - Verified on an isolated Web profile against dsh `0.3.0-alpha.1`: fixed-token
   redirect, login form, cookie exchange, page load, loopback/stats/composer/TPS
   globals, the statistics panel, and the settings section. `npm test` covers the

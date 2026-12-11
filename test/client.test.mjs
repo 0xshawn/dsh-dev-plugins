@@ -125,6 +125,9 @@ function fakeContext(sessions = {}) {
         const disposer = callback()
         this.disposers.push(disposer)
       },
+      inject(dependencies, callback) {
+        callback(this)
+      },
       disposers: [],
     },
     push(next) {
@@ -154,7 +157,7 @@ function sessionContext(rows, subagentIds = []) {
 test('client bundle exports the Cordis plugin shape', async () => {
   const client = await loadClientBundle()
   assert.equal(client.name, 'dsh-dev-plugins-notifications')
-  assert.deepEqual(client.inject, ['remote', 'sessions', 'uiSession', 'uiSession.sessionStatus'])
+  assert.deepEqual(client.inject, ['remote', 'sessions', 'uiSession'])
   assert.equal(typeof client.apply, 'function')
   assert.equal(typeof client.__test.handleStatusChange, 'function')
 })
@@ -454,6 +457,21 @@ test('apply subscribes to sessionStatus and notifies after the idle settle delay
     assert.equal(FakeNotification.sent.length, 1)
     assert.match(FakeNotification.sent[0].title, /Task finished: Background task/u)
     assert.equal(fixture.ctx.disposers.length, 4)
+    fixture.ctx.disposers.forEach((dispose) => dispose?.())
+  } finally {
+    browser.restore()
+  }
+})
+
+test('a missing nested status service keeps the other client features installed', async () => {
+  const client = await loadClientBundle()
+  FakeNotification.reset('granted')
+  const browser = installBrowser()
+  try {
+    const fixture = fakeContext({ s1: row('Task') })
+    delete fixture.ctx.uiSession.sessionStatus
+    assert.doesNotThrow(() => client.apply(fixture.ctx))
+    assert.ok(fixture.ctx.disposers.length > 0)
     fixture.ctx.disposers.forEach((dispose) => dispose?.())
   } finally {
     browser.restore()

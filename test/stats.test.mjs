@@ -363,7 +363,7 @@ test('installStatsRoute waits for webServer through ctx.inject', () => {
   assert.equal(route.path, STATS_DATA_PATH)
 })
 
-test('statsPage: false leaves the data route unregistered', () => {
+test('a non-live statsPage: false skips registration', () => {
   assert.equal(installStatsRoute(authorizedContext(), { collect: async () => ({}) }, { statsPage: false }), false)
 })
 

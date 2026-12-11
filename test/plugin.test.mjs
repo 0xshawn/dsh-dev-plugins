@@ -409,10 +409,53 @@ test('a token equal to the process token keeps the stock exchange', () => {
   assert.equal(nextCalls, 1)
 })
 
-test('an unknown token keeps the stock behavior', () => {
+test('a rejected token re-renders the form with the error state', () => {
   const fixture = aliasFixture()
-  const { nextCalls } = runMiddleware(fixture, fakeRequest('/?token=wrong'))
+  const { response, nextCalls } = runMiddleware(fixture, fakeRequest('/?token=wrong'))
+  assert.equal(nextCalls, 0)
+  assert.equal(response.status, 401)
+  assert.match(response.body, /not accepted/u)
+})
+
+test('an untrusted authority never receives the alias redirect', () => {
+  const fixture = aliasFixture({ admission: { rejection: 403 } })
+  const { response, nextCalls } = runMiddleware(fixture, fakeRequest('/?token=fixed-token'))
   assert.equal(nextCalls, 1)
+  assert.equal(response.status, undefined)
+})
+
+test('a missing captured token offers the form instead of guessing', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  const fixture = aliasFixture()
+  const { response, nextCalls } = runMiddleware(fixture, fakeRequest('/?token=fixed-token'))
+  assert.equal(nextCalls, 0)
+  assert.equal(response.status, 401)
+  assert.match(response.body, /Enter the launch token/u)
+})
+
+test('the alias also answers the index.html document path', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  captureProcessToken([{ url: 'http://127.0.0.1:3080/?token=process-token' }])
+  const fixture = aliasFixture()
+  const { response } = runMiddleware(fixture, fakeRequest('/index.html?token=fixed-token'))
+  assert.equal(response.status, 303)
+  assert.equal(response.headers.location, './?token=process-token')
+})
+
+test('captureProcessToken prefers the dsh web row and this origin', () => {
+  delete globalThis[Symbol.for('dsh-dev-plugins/process-token')]
+  const token = captureProcessToken(
+    [
+      { label: 'invite', url: 'http://elsewhere.test/?token=foreign' },
+      { label: 'dsh web', url: 'http://127.0.0.1:3080/?token=process-token' },
+    ],
+    'http://127.0.0.1:3080',
+  )
+  assert.equal(token, 'process-token')
+  assert.equal(
+    captureProcessToken([{ url: 'http://elsewhere.test/?token=foreign' }], 'http://127.0.0.1:3080'),
+    '',
+  )
 })
 
 test('an unauthenticated browser receives the token form', () => {
