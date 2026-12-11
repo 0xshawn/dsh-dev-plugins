@@ -154,7 +154,7 @@ function sessionContext(rows, subagentIds = []) {
 test('client bundle exports the Cordis plugin shape', async () => {
   const client = await loadClientBundle()
   assert.equal(client.name, 'dsh-dev-plugins-notifications')
-  assert.deepEqual(client.inject, ['remote', 'sessions', 'uiSession'])
+  assert.deepEqual(client.inject, ['remote', 'sessions', 'uiSession', 'uiSession.sessionStatus'])
   assert.equal(typeof client.apply, 'function')
   assert.equal(typeof client.__test.handleStatusChange, 'function')
 })

@@ -6,9 +6,7 @@ import {
   createStatsCollector,
   foldSessionUsage,
   installStatsRoute,
-  isTrustedRequest,
   parseStatsQuery,
-  requestAuthorized,
   STATS_DATA_PATH,
   StatsUnavailableError,
 } from '../lib/stats.js'
@@ -51,10 +49,7 @@ function responseSink() {
 }
 
 function authorizedContext() {
-  return fakeContext({
-    connection: { isTrusted: () => true, browserAuth: { isAuthenticated: () => true } },
-    webServer: { protocol: 'http:' },
-  })
+  return fakeContext({ webServer: { protocol: 'http:' } })
 }
 
 test('foldSessionUsage keeps the latest sample per Turn/step and skips the inherited prefix', () => {
@@ -197,32 +192,6 @@ test('parseStatsQuery degrades malformed values to unbounded and reads refresh',
   })
 })
 
-test('isTrustedRequest covers the 0.2.0 rejection-code branch', () => {
-  assert.equal(isTrustedRequest({ isTrusted: () => true }, {}), true)
-  assert.equal(isTrustedRequest({ requestRejection: () => 401 }, {}), true)
-  assert.equal(isTrustedRequest({ requestRejection: () => 403 }, {}), false)
-  assert.equal(isTrustedRequest({}, {}), true)
-})
-
-test('requestAuthorized enforces the trusted authority and cookie checks', () => {
-  assert.equal(requestAuthorized(authorizedContext(), {}), true)
-  assert.equal(
-    requestAuthorized(
-      fakeContext({ connection: { isTrusted: () => false, browserAuth: { isAuthenticated: () => true } } }),
-      {},
-    ),
-    false,
-  )
-  assert.equal(
-    requestAuthorized(
-      fakeContext({ connection: { isTrusted: () => true, browserAuth: { isAuthenticated: () => false } } }),
-      {},
-    ),
-    false,
-  )
-  assert.equal(requestAuthorized(fakeContext({}), {}), false)
-})
-
 test('the collector caches whole-log folds and recomputes dirty sessions', async () => {
   const reads = []
   const records = [
@@ -332,6 +301,7 @@ test('installStatsRoute registers the exact data route and answers JSON', async 
   assert.equal(installStatsRoute(ctx, { collect: async () => ({ ok: true }) }, {}), true)
   assert.equal(route.kind, 'exact')
   assert.equal(route.path, STATS_DATA_PATH)
+  assert.equal(route.auth, 'required')
   const response = responseSink()
   route.handler({ method: 'GET', url: `${STATS_DATA_PATH}?tz=UTC`, on: () => {} }, response)
   await new Promise((resolve) => setImmediate(resolve))
@@ -340,10 +310,9 @@ test('installStatsRoute registers the exact data route and answers JSON', async 
   assert.equal(response.headers['cache-control'], 'no-store')
 })
 
-test('the data route rejects methods and unauthenticated requests', async () => {
+test('the data route rejects non-GET methods', async () => {
   let route
   const ctx = fakeContext({
-    connection: { isTrusted: () => true, browserAuth: { isAuthenticated: () => false } },
     webServer: { protocol: 'http:', register: (value) => { route = value; return () => {} } },
   })
   installStatsRoute(ctx, { collect: async () => ({}) }, {})
@@ -351,10 +320,6 @@ test('the data route rejects methods and unauthenticated requests', async () => 
   route.handler({ method: 'POST', url: STATS_DATA_PATH, on: () => {} }, methodResponse)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(methodResponse.status, 405)
-  const authResponse = responseSink()
-  route.handler({ method: 'GET', url: STATS_DATA_PATH, on: () => {} }, authResponse)
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(authResponse.status, 401)
 })
 
 test('the data route returns 503 when session query is unavailable', async () => {

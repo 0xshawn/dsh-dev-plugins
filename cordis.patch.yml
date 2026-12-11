@@ -6,15 +6,12 @@
 #    authorities from DSH_DEV_PLUGINS_TRUSTED_HOSTS (comma-separated bare
 #    `host` or `host:port` values), so a proxy/tunnel deployment can declare its
 #    browser-facing authority in the service environment instead of the command
-#    line. `webRuntime` was only published by dsh 0.2.0; 0.2.1 and later publish
-#    only `webStartup`, so `ctx.get('webRuntime')` returns undefined there and the
-#    `??` fallback selects `webStartup`. The expression must never dereference
-#    that lookup before the `??`: a missing service stays undefined instead of
-#    throwing. Preferring `webRuntime` where it exists (0.2.0) keeps the
-#    bind-derived LAN authorities that service already carries.
+#    line. dsh 0.3 publishes the invocation flags as `webStartup`; a missing
+#    service stays undefined instead of throwing, so the expression never
+#    dereferences the lookup before the `??`.
 - id: connection
   config:
-    trustedHosts: !!js "((ctx.get('webRuntime') ?? ctx.get('webStartup'))?.trustedHosts ?? []).concat((process.env.DSH_DEV_PLUGINS_TRUSTED_HOSTS ?? '').split(',').map((value) => value.trim()).filter((value) => value.length > 0))"
+    trustedHosts: !!js "((ctx.get('webStartup')?.trustedHosts) ?? []).concat((process.env.DSH_DEV_PLUGINS_TRUSTED_HOSTS ?? '').split(',').map((value) => value.trim()).filter((value) => value.length > 0))"
 
 # 2. Host plugin: loopback page parity plus a pinned launch token. Its module
 #    name resolves from the profile's node_modules like every out-of-tree row.

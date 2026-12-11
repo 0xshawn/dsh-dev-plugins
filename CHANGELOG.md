@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.12.0 — 2026-12-12
+
+Support dsh 0.3 (`0.3.0-alpha.1`) and keep the deployment's fixed login URL.
+
+- Declared range is now `engines.dsh >=0.3.0-0 <0.4.0-0`. dsh 0.3 removed
+  `connection.browserAuth`, `connection.authorizeIndex`, and the writable launch
+  token, so 0.2.x rows no longer activate against it. 0.11.1 remains the last
+  release for dsh 0.2.x.
+- The fixed `DSH_WEB_TOKEN`/`launchToken` is a stable alias instead of a pinned
+  token: the plugin captures the process token from `webserver/entry-url` and a
+  prepended `webserver/request` listener answers `GET /?token=<alias>` with a
+  `303` to `./?token=<process token>`. The stock exchange then mints the cookie.
+  Configured aliases no longer throw at boot on a dsh that hides the token.
+- The login form moved from the removed `authorizeIndex` wrapper to the same
+  request middleware and admits through `connection.admit`, so a trusted but
+  unauthenticated bare index request gets the HTML `401` form as before.
+- The token-statistics route registers with `auth: 'required'` instead of
+  re-checking `browserAuth.isAuthenticated`; the route answered `401` to every
+  request on dsh 0.3.
+- The client row injects the nested `uiSession.sessionStatus` service that dsh
+  0.3 split out of `uiSession`; notifications stay enabled instead of failing
+  activation.
+- Verified on an isolated Web profile against dsh `0.3.0-alpha.1`: fixed-token
+  redirect, login form, cookie exchange, page load, loopback/stats/composer/TPS
+  globals, the statistics panel, and the settings section. `npm test` covers the
+  middleware, token capture, and route policy.
+
 ## 0.11.1 — 2026-12-10
 
 Notification clicks land on the first click under macOS Chrome.
