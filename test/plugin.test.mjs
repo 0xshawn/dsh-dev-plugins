@@ -20,10 +20,10 @@ import {
   writeFeatureState,
 } from '../lib/index.js'
 
-/** Read the six settings-editable switches out of a resolved config. */
+/** Read the seven settings-editable switches out of a resolved config. */
 function featureFlags(config) {
   const flags = {}
-  for (const key of ['loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'browserControl']) {
+  for (const key of ['loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'draftBox', 'browserControl']) {
     flags[key] = featureEnabled(config, key)
   }
   return flags
@@ -81,6 +81,7 @@ test('Config defaults keep the patch behaviour', () => {
     'statsPage',
     'recentTps',
     'composerNewline',
+    'draftBox',
     'browserControl',
   ]) {
     assert.equal(typeof defaults[key]?.get, 'function', `${key} must be volatile`)
@@ -99,6 +100,7 @@ test('Config defaults keep the patch behaviour', () => {
     statsPage: true,
     recentTps: true,
     composerNewline: true,
+    draftBox: true,
     browserControl: true,
   })
   assert.equal(Config({}).launchToken, '')
@@ -111,6 +113,7 @@ test('Config defaults keep the patch behaviour', () => {
         statsPage: false,
         recentTps: false,
         composerNewline: false,
+        draftBox: false,
         browserControl: false,
       }),
     ),
@@ -120,6 +123,7 @@ test('Config defaults keep the patch behaviour', () => {
       statsPage: false,
       recentTps: false,
       composerNewline: false,
+      draftBox: false,
       browserControl: false,
     },
   )
@@ -135,6 +139,7 @@ test('Config defaults keep the patch behaviour', () => {
     statsPage: false,
     recentTps: true,
     composerNewline: true,
+    draftBox: true,
     browserControl: true,
   })
   assert.throws(() => Config({ loginPage: 'yes' }), /expected boolean/u)
@@ -169,6 +174,7 @@ test('apply injects the feature switches into the served index', () => {
     { kind: 'global', name: '__DSH_DEV_PLUGINS_NOTIFY__', value: { enabled: true } },
     { kind: 'global', name: '__DSH_DEV_PLUGINS_STATS__', value: { enabled: true } },
     { kind: 'global', name: '__DSH_DEV_PLUGINS_COMPOSER__', value: { enabled: true } },
+    { kind: 'global', name: '__DSH_DEV_PLUGINS_DRAFT__', value: { enabled: true } },
     { kind: 'global', name: '__DSH_DEV_PLUGINS_RECENT_TPS__', value: { enabled: true } },
   ])
   // The Feishu mirror watches the Host even when its URL is still empty; the
@@ -194,7 +200,7 @@ test('apply persists the browser-control switch for the bridge to read at boot',
   ctx.emit('webserver/index-inject', table, { principal: { kind: 'owner' } })
   assert.deepEqual(
     table.filter((row) => row.kind === 'global').map((row) => row.name),
-    ['__DSH_DEV_PLUGINS_NOTIFY__', '__DSH_DEV_PLUGINS_STATS__', '__DSH_DEV_PLUGINS_COMPOSER__', '__DSH_DEV_PLUGINS_RECENT_TPS__'],
+    ['__DSH_DEV_PLUGINS_NOTIFY__', '__DSH_DEV_PLUGINS_STATS__', '__DSH_DEV_PLUGINS_COMPOSER__', '__DSH_DEV_PLUGINS_DRAFT__', '__DSH_DEV_PLUGINS_RECENT_TPS__'],
   )
   assert.deepEqual(JSON.parse(await readFile(join(home, 'dsh-dev-plugins', 'features.json'), 'utf8')), {
     browserControl: false,
@@ -211,12 +217,13 @@ test('a volatile settings edit refreshes the derived feature state and page glob
     else process.env.DSH_HOME = previous
     await rm(home, { recursive: true, force: true })
   })
-  const live = { browserControl: true, composerNewline: true, notifications: true, statsPage: true, recentTps: true, loginPage: true }
+  const live = { browserControl: true, composerNewline: true, draftBox: true, notifications: true, statsPage: true, recentTps: true, loginPage: true }
   const config = Object.fromEntries(Object.keys(live).map((key) => [key, { get: () => live[key] }]))
   const ctx = fakeContext(fakeConnection())
   apply(ctx, { ...config, launchToken: '' })
   live.browserControl = false
   live.composerNewline = false
+  live.draftBox = false
   live.recentTps = false
   ctx.emit('loader/volatile-update', [['browserControl']])
   assert.deepEqual(JSON.parse(await readFile(join(home, 'dsh-dev-plugins', 'features.json'), 'utf8')), {
@@ -226,6 +233,8 @@ test('a volatile settings edit refreshes the derived feature state and page glob
   ctx.emit('webserver/index-inject', table, { principal: { kind: 'owner' } })
   const composer = table.find((row) => row.name === '__DSH_DEV_PLUGINS_COMPOSER__')
   assert.deepEqual(composer?.value, { enabled: false })
+  const draft = table.find((row) => row.name === '__DSH_DEV_PLUGINS_DRAFT__')
+  assert.deepEqual(draft?.value, { enabled: false })
   const recent = table.find((row) => row.name === '__DSH_DEV_PLUGINS_RECENT_TPS__')
   assert.deepEqual(recent?.value, { enabled: false })
 })

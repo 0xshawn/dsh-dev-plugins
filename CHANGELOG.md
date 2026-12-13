@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.15.0 — 2026-12-14
+
+Add a plain-text draft box; drop the composition-end guard.
+
+- The composer's IME path still loses Android WeType transcripts, and no
+  client-side rewrite fixed it reliably: the input method can commit a
+  complete but garbled string, not only a truncated one. The `compositionend`
+  trailing-newline rewrite from 0.13.1 is removed, because it never covered
+  that case and changed event data that the browser had already applied.
+- New **Draft** trigger in the composer tools row opens a full-screen plain
+  `<textarea>` that does not touch the chat composer or its Lexical/IME
+  handling. On phones it fills the viewport; on desktop it is a centered
+  dialog.
+- **Save draft** stores the text in `localStorage` under one key per origin,
+  with the save time shown in the status line. **Insert into composer**
+  replaces the composer contents through the composer's own Lexical editor
+  state (one paragraph per line), closes the dialog, and leaves the stock Send
+  button to the user.
+  **Delete draft** clears both the box and the stored copy.
+- Closing with unsaved changes saves them first; `Escape` closes. The
+  insertion asks for confirmation when the composer already has text.
+- New `draftBox` switch, injected as `__DSH_DEV_PLUGINS_DRAFT__`, plus a
+  settings row. Default on.
+
 ## 0.14.0 — 2026-12-14
 
 Clicking a notification returns to the open tab again.
