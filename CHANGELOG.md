@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13.1 — 2026-12-13
+
+Keep IME auto-formatting from submitting half a draft.
+
+- A voice input method that auto-formats its transcript (WeType, for example)
+  can end a composition commit with a newline. The bundled Lexical then
+  dispatches `ENTER_COMMAND` with a null event, and the stock dsh keymap treats
+  it as a real Enter and submits the draft without any send chord.
+- The client half now removes the trailing newline run from `compositionend`
+  data inside the composer before Lexical sees it. dsh already trims trailing
+  whitespace at the message edges, so a commit at the end of a draft sends the
+  same text.
+- The plain Enter rewrite, the Cmd/Ctrl+Enter send chord, the suggestion-menu
+  skip, and the IME composition guard are unchanged.
+
 ## 0.13.0 — 2026-12-12
 
 Remove the loopback page view.
