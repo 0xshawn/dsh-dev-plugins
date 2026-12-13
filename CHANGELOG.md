@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.1 — 2026-12-14
+
+Streamline the draft dialog.
+
+- Remove the dialog title and subtitle. The textarea starts at the top of the
+  panel and uses a one-word `Draft` / `草稿` placeholder.
+- Deleting a draft now closes the dialog after clearing the stored copy. A
+  failed deletion keeps the dialog open with its error.
+
 ## 0.15.0 — 2026-12-14
 
 Add a plain-text draft box; drop the composition-end guard.

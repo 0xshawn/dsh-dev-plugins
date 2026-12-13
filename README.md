@@ -359,7 +359,7 @@ ordinary text editing.
   own Lexical editor state, one paragraph per line, then closes the dialog.
   Review it and press Send. If the composer already has text, the insertion
   asks before replacing it.
-- **Delete draft** clears the box and the stored copy.
+- **Delete draft** clears the stored copy and closes the dialog.
 - Closing with unsaved changes saves first; `Escape` closes. If the browser
   refuses storage, the first close reports it and a second close dismisses
   without saving. On a phone the dialog fills the viewport; on desktop it is a
