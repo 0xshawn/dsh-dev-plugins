@@ -340,14 +340,15 @@ the Send button still honours.
 Android WeType auto-formatting can also alternate full and truncated composition
 updates while formatting several dictated paragraphs; its final commit then
 contains only the last paragraph. Lexical commits from the DOM, so rewriting
-`compositionend.data` does not help. After the commit settles (100ms, retried at
-300ms and 700ms), the
-composer is replaced with the longest update when it still contains only the
-truncated text; paragraphs are inserted with a synthetic Shift+Enter between
-them. The repair is skipped for drafts with other text, attachment or quote
-chips, an active composition, or a final commit shorter than 8 characters or
-without an 8-character suffix/prefix overlap. The former trailing-newline strip
-is unchanged.
+`compositionend.data` does not help. Once the draft stops changing for 250ms,
+the composer is replaced with the longest update when it still contains only
+the truncated text; paragraphs are inserted with a synthetic Shift+Enter
+between them. A priority-5 `KEY_ENTER_COMMAND` guard consumes Lexical's null
+composition-end Enter before the dsh keymap can submit; the trailing-newline
+strip is only the fallback when that guard cannot be installed. The repair is
+skipped for drafts with other text, attachment or quote chips, an active
+composition, or a final commit shorter than 8 characters or without an
+8-character suffix/prefix overlap.
 
 ### Browser control
 
@@ -488,7 +489,7 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 - **Feishu settings are credentials.** The webhook URL embeds the bot's hook token and the signature secret authorizes posts to that group. Both live in the profile patch and are readable by anyone holding the owner credential (the settings page shows them, and `dsh --dump-config` prints them verbatim), so protect the profile file and give the bot no privilege beyond posting to the target group. `feishuWebhook: ''` stops delivery immediately.
 - **Do not add a CSP that blocks inline scripts.** dsh's own boot globals require inline script permission; a proxy-injected CSP without `'unsafe-inline'` (or a nonce covering it) blocks them while the page still loads.
 
-8. **Composer Enter — client capture listeners.** The client half installs capture-phase `keydown`, `compositionstart`, `compositionupdate`, and `compositionend` listeners on the page document. A plain Enter inside the composer's Lexical editor (`[data-composer-card]` containing `[data-lexical-editor="true"]`) is cancelled and replayed as the Shift+Enter chord the stock composer already maps to a line break; Cmd/Ctrl+Enter still submits. The rewrite is skipped while a slash-command, mention, or file menu (`[data-trigger-menu]`) is open, and during IME composition. In Chromium-based browsers and Safari, the `compositionend` listener strips a trailing newline run from the committed text: Lexical 0.49 dispatches `ENTER_COMMAND` with a null event when composition data ends in a newline, and the stock dsh keymap treats that null event as a real Enter and submits. The same listener remembers the longest composition update. When Android WeType commits only a truncated suffix of it, a 100ms timer replaces the settled draft with the longer text, inserting a synthetic Shift+Enter between paragraphs so Lexical creates real line breaks. The timer retries at 300ms and 700ms while the truncated text remains, and the 700ms pass reapplies the repair if Android overwrote it. dsh already trims trailing whitespace at the message edges, so a commit at the end of a draft sends the same text. Firefox defers the commit to a later `input` event, so this listener does not cover it.
+8. **Composer Enter — client capture listeners plus a Lexical guard.** The client half installs capture-phase `keydown`, `compositionstart`, `compositionupdate`, and `compositionend` listeners on the page document. A plain Enter inside the composer's Lexical editor (`[data-composer-card]` containing `[data-lexical-editor="true"]`) is cancelled and replayed as the Shift+Enter chord the stock composer already maps to a line break; Cmd/Ctrl+Enter still submits. The rewrite is skipped while a slash-command, mention, or file menu (`[data-trigger-menu]`) is open, and during IME composition. A priority-5 `KEY_ENTER_COMMAND` guard on the resolved Lexical editor consumes the null composition-end Enter before the stock dsh keymap can submit. When that guard cannot be installed, the `compositionend` listener falls back to stripping the trailing newline run. The same listener remembers the longest composition update. When Android WeType commits only a truncated suffix of it, a stability watch waits 250ms for the draft to stop changing, then replaces the settled draft with the longer text, inserting a synthetic Shift+Enter between paragraphs so Lexical creates real line breaks; one reapplication is allowed within 1.6s. dsh already trims trailing whitespace at the message edges, so a commit at the end of a draft sends the same text. Firefox defers the commit to a later `input` event, so this listener does not cover it.
 
 9. **Recent output speed — host projection plus a replaced dock cell.** The Host
    registers a `devPluginsRecentTps` session projection that keeps six minutes

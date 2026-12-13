@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.13.3 — 2026-12-14
+## 0.13.4 — 2026-12-14
 
 Restore paragraphs that Android voice auto-formatting drops.
 
@@ -10,15 +10,19 @@ Restore paragraphs that Android voice auto-formatting drops.
   rewriting `compositionend.data` is a no-op there.
 - The client half remembers the longest `compositionupdate`. When the final
   commit is a truncated suffix of it (at least 8 characters, 8-character
-  suffix/prefix overlap), a 100ms timer replaces the settled draft with the
-  longer text and inserts a synthetic Shift+Enter between paragraphs, which
-  makes Lexical create real line breaks.
-- Android can still report an active composition at 100ms, or replace the
-  repaired draft again. Retry at 300ms and 700ms while the truncated text is
-  still present; the 700ms pass also reapplies the repair if it was overwritten.
+  suffix/prefix overlap), a stability watch waits 250ms for the draft to stop
+  changing, then replaces it with the longer text and inserts a synthetic
+  Shift+Enter between paragraphs, which makes Lexical create real line breaks.
+- The composer's Lexical `KEY_ENTER_COMMAND` now also has a priority-5 guard:
+  a null event (Lexical's composition-end Enter) is consumed before the dsh
+  keymap can submit. When the guard is active the trailing-newline strip is
+  skipped, so the composition reaches that command; only installations without
+  the guard fall back to the strip.
+- If Android replaces the repaired draft again, the watch reapplies the repair
+  once within 1.6s and then stops without touching later edits.
 - The repair is skipped for drafts with prior text, attachment/quote chips, an
-  active composition, or a short/unrelated final commit. The trailing-newline
-  strip and the plain-Enter rewrite are unchanged.
+  active composition, or a short/unrelated final commit. The plain-Enter
+  rewrite is unchanged.
 
 ## 0.13.1 — 2026-12-13
 

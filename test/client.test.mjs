@@ -1507,11 +1507,25 @@ test('a truncated Android composition is repaired with line breaks after it sett
     for (const listener of document.listeners.compositionupdate) listener(compositionEvent('compositionupdate', target, full))
     text = final
     for (const listener of document.listeners.compositionend) listener(compositionEndEvent(target, `${final}\n\n`))
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await new Promise((resolve) => setTimeout(resolve, 400))
     assert.equal(text, full)
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
     else globalThis.KeyboardEvent = previous
     clearComposerListeners(document)
   }
+})
+
+test('the composer guard resolves the Lexical editor and enter command', async () => {
+  const client = await loadClientBundle()
+  const command = { type: 'KEY_ENTER_COMMAND' }
+  const editor = {
+    _commands: new Map([[{ type: 'KEY_DOWN_COMMAND' }, new Set()], [command, new Set()]]),
+    registerCommand: () => () => {},
+  }
+  const root = { '__reactFiber$test': { memoizedProps: { editor }, return: null } }
+  assert.equal(client.__test.lexicalEditorOf(root), editor)
+  assert.equal(client.__test.lexicalEnterCommandOf(editor), command)
+  assert.equal(client.__test.lexicalEditorOf({}), null)
+  assert.equal(client.__test.lexicalEnterCommandOf({}), null)
 })
