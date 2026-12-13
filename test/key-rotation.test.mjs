@@ -297,7 +297,7 @@ test('the status route reports the active key, masks, and cooldowns', async () =
     { statePath },
   )
   await controller.reload()
-  assert.equal(route.path, 'dsh-dev-plugins/key-rotation/status')
+  assert.equal(route.path, '/dsh-dev-plugins/key-rotation/status')
   assert.equal(route.auth, 'required')
 
   const onError = ctx.listener('agent/request-error')
