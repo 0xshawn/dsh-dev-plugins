@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.1 — 2026-12-14
+
+Streamline the draft dialog.
+
+- Remove the dialog title and subtitle. The explanation now lives in the
+  textarea placeholder, so the editor starts at the top of the panel.
+- Deleting a draft now closes the dialog after clearing the stored copy. A
+  failed deletion keeps the dialog open with its error.
+
 ## 0.15.0 — 2026-12-14
 
 Add a plain-text draft box; drop the composition-end guard.
