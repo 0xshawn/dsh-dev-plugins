@@ -20,7 +20,7 @@ import {
   writeFeatureState,
 } from '../lib/index.js'
 
-/** Read the six settings-editable switches out of a resolved config. */
+/** Read the seven settings-editable switches out of a resolved config. */
 function featureFlags(config) {
   const flags = {}
   for (const key of ['loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'draftBox', 'browserControl']) {

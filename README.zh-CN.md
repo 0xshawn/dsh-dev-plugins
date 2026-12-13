@@ -186,7 +186,7 @@ bundle 还带一个手写、无需构建的浏览器客户端：监听 Session �
 
 设置 → **开发插件** 是一张开关表单，每项 bundle 功能一个开关，默认全部打开：令牌登录页、浏览器通知、Token 统计页、近期输出速度、输入框回车换行、草稿输入框、浏览器控制。表单还包含两个飞书文本框 —— webhook 地址和签名密钥 —— 用来启用上面的宿主侧同步。写入走宿主配置表单，因此会作为普通插件配置写进 profile patch，重启后仍然保留。
 
-宿主侧设置是 volatile 配置：运行中的插件实时读取，因此登录页、统计路由和飞书 webhook 改完立即生效，无需重启，Host 插件重载后也保持一致。作用于浏览器半边的开关（通知、统计入口、近期速度读数、回车换行）需要刷新页面，页面在写入后会显示刷新提示条。浏览器控制是启动时拉起的 MCP 子进程，必须重启 `dsh web` 才生效。
+宿主侧设置是 volatile 配置：运行中的插件实时读取，因此登录页、统计路由和飞书 webhook 改完立即生效，无需重启，Host 插件重载后也保持一致。作用于浏览器半边的开关（通知、统计入口、近期速度读数、回车换行、草稿输入框）需要刷新页面，页面在写入后会显示刷新提示条。浏览器控制是启动时拉起的 MCP 子进程，必须重启 `dsh web` 才生效。
 
 ### 输入框：回车换行
 
@@ -280,9 +280,11 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - **飞书配置就是凭据。** webhook 地址内嵌机器人 hook token，签名密钥授权向该群发消息。两者都以明文保存在 profile patch 中，持有 owner 凭据的人（设置页）也能读到，`dsh --dump-config` 也会原样打印；请保护 profile 文件，并只给机器人发消息到目标群的权限。`feishuWebhook: ''` 会立即停止投递。
 - **不要新增会拦截内联脚本的 CSP。** dsh 自身的启动全局变量要求内联脚本权限；代理注入的不含 `'unsafe-inline'`（或未用 nonce 覆盖）的 CSP 会静默拦截它们，而页面仍能加载。
 
-8. **输入框回车 —— 客户端捕获监听。** 客户端半边在页面 document 上安装捕获阶段的 `keydown` 与 `compositionend` 监听器。位于聊天输入框 Lexical 编辑器内（`[data-composer-card]` 中的 `[data-lexical-editor="true"]`）的普通回车会被取消，并重放成上游已经映射为换行的 Shift+回车；Cmd/Ctrl+回车仍然发送。斜杠命令、提及或文件菜单（`[data-trigger-menu]`）打开时，以及输入法组词期间，不执行 Enter 改写。在 Chromium 系浏览器和 Safari 中，`compositionend` 监听器会去掉提交文本末尾的换行串：Lexical 0.49 在组词数据以换行结尾时会派发一个 null 事件的 `ENTER_COMMAND`，上游 dsh keymap 会把它当成真实回车并提交。dsh 本来就会裁掉消息首尾的空白，因此草稿末尾的这次提交发送内容不变。Firefox 把提交推迟到更晚的 `input` 事件，因此这个监听器不覆盖它。
+8. **输入框回车 —— 客户端捕获监听。** 客户端半边在页面 document 上安装捕获阶段的 `keydown` 监听器。位于聊天输入框 Lexical 编辑器内（`[data-composer-card]` 中的 `[data-lexical-editor="true"]`）的普通回车会被取消，并重放成上游已经映射为换行的 Shift+回车；Cmd/Ctrl+回车仍然发送。斜杠命令、提及或文件菜单（`[data-trigger-menu]`）打开时，以及输入法组词期间，不执行 Enter 改写。
 
 9. **近期输出速度 —— 宿主投影加替换的 dock 单元。** 宿主注册 `devPluginsRecentTps` 会话投影，从紧凑的 assistant 流里折叠每个已结算 step 的首 token、消息时间与 provider 输出 token，按事件时钟裁剪到 6 分钟，并作为 wire 投影发给浏览器。客户端半边以同 id/同 order、更低 priority 重新注册官方 `activity` 单元（官方文档的替换缝），渲染计数加近 5 分钟速度，并自己渲染会话统计弹窗：保留整会话各行，追加近 5 分钟行；不再做 DOM 注入。宿主根据 `config.recentTps` 注入 `__DSH_DEV_PLUGINS_RECENT_TPS__` 开关。
+
+10. **草稿输入框 —— 输入框旁的普通 textarea。** 客户端把触发器注册到 `conversation.input.left`，因此新会话首屏输入框和运行中的聊天输入框都有草稿按钮。弹窗是追加到页面 body 的普通 `<textarea>`，把一份 JSON 草稿存进 `localStorage`，并通过输入框根元素的 `__lexicalEditor` 句柄（`parseEditorState`/`setEditorState`）按行写入一个 paragraph；全程不派发 composition 或 key 事件。宿主根据 `config.draftBox` 注入 `__DSH_DEV_PLUGINS_DRAFT__` 开关。
 
 ## 兼容性
 

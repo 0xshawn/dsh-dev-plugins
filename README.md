@@ -316,7 +316,8 @@ the settings switch) to remove the pill and the row.
 
 Settings → **Dev plugins** is a form with one switch per bundle feature, all on
 by default: token sign-in page, browser notifications, token
-usage page, recent output speed, composer Enter rewrite, and browser control.
+usage page, recent output speed, composer Enter rewrite, draft box, and browser
+control.
 It also has two Feishu text fields — webhook URL and signature secret — that
 enable the Host-side mirror described above. Writes go through the Host
 configuration form, so they land in the profile patch as ordinary plugin config
@@ -326,7 +327,7 @@ Host-side settings are volatile config: the running plugin reads them live, so
 the sign-in page, the statistics route, and the Feishu webhook follow a change
 without a restart, including after a Host plugin reload.
 Switches that change the browser half (notifications, the statistics entry, the
-recent-speed reading, the composer rewrite) need a page reload; the page shows a
+recent-speed reading, the composer rewrite, the draft box) need a page reload; the page shows a
 reload banner after a write. Browser control is a boot-time MCP child process, so its switch needs a
 `dsh web` restart.
 
@@ -510,7 +511,7 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 - **Feishu settings are credentials.** The webhook URL embeds the bot's hook token and the signature secret authorizes posts to that group. Both live in the profile patch and are readable by anyone holding the owner credential (the settings page shows them, and `dsh --dump-config` prints them verbatim), so protect the profile file and give the bot no privilege beyond posting to the target group. `feishuWebhook: ''` stops delivery immediately.
 - **Do not add a CSP that blocks inline scripts.** dsh's own boot globals require inline script permission; a proxy-injected CSP without `'unsafe-inline'` (or a nonce covering it) blocks them while the page still loads.
 
-8. **Composer Enter — client capture listeners.** The client half installs capture-phase `keydown` and `compositionend` listeners on the page document. A plain Enter inside the composer's Lexical editor (`[data-composer-card]` containing `[data-lexical-editor="true"]`) is cancelled and replayed as the Shift+Enter chord the stock composer already maps to a line break; Cmd/Ctrl+Enter still submits. The rewrite is skipped while a slash-command, mention, or file menu (`[data-trigger-menu]`) is open, and during IME composition. In Chromium-based browsers and Safari, the `compositionend` listener strips a trailing newline run from the committed text: Lexical 0.49 dispatches `ENTER_COMMAND` with a null event when composition data ends in a newline, and the stock dsh keymap treats that null event as a real Enter and submits. dsh already trims trailing whitespace at the message edges, so a commit at the end of a draft sends the same text. Firefox defers the commit to a later `input` event, so this listener does not cover it.
+8. **Composer Enter — client capture listener.** The client half installs a capture-phase `keydown` listener on the page document. A plain Enter inside the composer's Lexical editor (`[data-composer-card]` containing `[data-lexical-editor="true"]`) is cancelled and replayed as the Shift+Enter chord the stock composer already maps to a line break; Cmd/Ctrl+Enter still submits. The rewrite is skipped while a slash-command, mention, or file menu (`[data-trigger-menu]`) is open, and during IME composition.
 
 9. **Recent output speed — host projection plus a replaced dock cell.** The Host
    registers a `devPluginsRecentTps` session projection that keeps six minutes
@@ -523,11 +524,20 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
    adds the trailing-window row. Nothing is DOM-injected. The Host injects
    `__DSH_DEV_PLUGINS_RECENT_TPS__` from `config.recentTps`.
 
+10. **Draft box — plain textarea beside the composer.** The client registers a
+    trigger on `conversation.input.left`, so it is present in both the
+    new-session hero composer and the running chat composer. The dialog is a
+    plain `<textarea>` appended to the page body; it stores one JSON draft in
+    `localStorage` and inserts the text through the composer root's
+    `__lexicalEditor` handle (`parseEditorState`/`setEditorState`) as one
+    paragraph per line. It never dispatches a composition or key event. The
+    Host injects `__DSH_DEV_PLUGINS_DRAFT__` from `config.draftBox`.
+
 ## Compatibility
 
 - Targets dsh `0.3.0-alpha.1` (the version pinned by `hapi-deployment`). Both
   halves and the login/stats flows were exercised on an isolated Web profile:
-  the fixed-token redirect, the token form, the stats route, and the four
+  the fixed-token redirect, the token form, the stats route, and the five
   injected feature globals.
 - Declared range: `engines.dsh >=0.3.0-0 <0.4.0-0`. dsh 0.2.x is no longer
   supported; 0.11.1 remains the last release for it. The plugin uses the 0.3
@@ -545,7 +555,7 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
   untouched; if the projection is missing, the reading falls back to the paged
   Chat nodes, whose `firstTokenTime` is null for older history, so it may stay
   hidden in long Sessions.
-- The composer Enter rewrite depends on dsh-internal DOM markers (`[data-composer-card]`, `[data-lexical-editor="true"]`, `[data-trigger-menu]`). If a future dsh release renames them, the listener finds no composer and silently no-ops, restoring stock Enter-sends; it never breaks the page. The composition workaround also needs `CompositionEvent.data` to be configurable on the instance; a browser that refuses the override keeps the stock phantom-submit risk, and Firefox's separate composition path is not covered. It removes the trailing newline run, so a paragraph break placed exactly at the end of a commit is dropped if dictation continues in the same draft.
+- The composer Enter rewrite depends on dsh-internal DOM markers (`[data-composer-card]`, `[data-lexical-editor="true"]`, `[data-trigger-menu]`). If a future dsh release renames them, the listener finds no composer and silently no-ops, restoring stock Enter-sends; it never breaks the page. The draft box inserts through the Lexical root element's `__lexicalEditor` handle and `parseEditorState`/`setEditorState`; if a future dsh drops that handle, insertion fails with a message telling the user to copy the draft manually, and the stored draft is untouched.
 - The login form and token alias rely on `connection.admit` and the `webserver/request` waterfall. If either is absent, the middleware delegates to the stock `401` and the rest of the plugin keeps working.
 - Feishu delivery needs `agent/status`, `agent/error`, the `session/event` approval audit pair, and the `user-questions/request` waterfall. If a future dsh version drops one, that event class stays silent while the browser half keeps working. The Host must reach the webhook over HTTPS (loopback HTTP is allowed for tests); messages are not retried, and the settings are stored in plain text in the profile patch.
 - Browser notifications resolve the nested `uiSession.sessionStatus` inside `ctx.inject`; when it is absent only notifications stay off, while the stats panel, TPS pill, settings section, and composer rewrite keep running. `ctx.sessions` remains required by the notification subscription. The page must stay open for notifications; there is no push subscription. The client session list projects the raw `parentSessionId` field onto rows as `parentId`; both shapes suppress a row that carries a parent link, so subagent rows stop notifying.

@@ -1776,3 +1776,21 @@ test('the draft save time is a 24-hour clock', async () => {
   assert.equal(client.__test.formatDraftTime(time), '17:05')
   assert.equal(client.__test.formatDraftTime(new Date(2026, 11, 14, 9, 30).getTime()), '09:30')
 })
+
+test('draft storage failures stay contained and reported', async () => {
+  const client = await loadClientBundle()
+  const broken = {
+    getItem() {
+      throw new Error('blocked')
+    },
+    setItem() {
+      throw new Error('quota')
+    },
+    removeItem() {
+      throw new Error('blocked')
+    },
+  }
+  assert.deepEqual(client.__test.readDraft(broken), { text: '', savedAt: null })
+  assert.equal(client.__test.writeDraft(broken, 'x'), null)
+  assert.equal(client.__test.deleteDraft(broken), false)
+})
