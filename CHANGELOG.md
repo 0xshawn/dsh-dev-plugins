@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.15.2 — 2026-12-14
+
+Autosave the draft while typing.
+
+- Every edit is persisted to `localStorage` 300 ms after the last input, and a
+  `pagehide` handler flushes a pending write before reload or navigation.
+  **Save draft** remains as an immediate manual flush, and closing or inserting
+  flushes any pending write first. A process crash inside the 300 ms debounce
+  can still lose the last edit.
+- The status line shows `Saving…` / `正在保存…` during the debounce and the save
+  time after the write.
+
 ## 0.15.1 — 2026-12-14
 
 Streamline the draft dialog.
