@@ -184,7 +184,7 @@ bundle 还带一个手写、无需构建的浏览器客户端：监听 Session �
 
 ### 输入框：回车换行
 
-dsh 聊天输入框原本回车发送、Shift+回车换行。本 bundle 把普通回车改为换行，发送改用 Cmd/Ctrl+回车或发送按钮。改写只作用于聊天输入框的 Lexical 编辑器：其他输入框的回车、以及斜杠命令/提及/文件菜单打开时的回车都保持上游行为；被改写的按键不会发送消息，输入法组词期间也不处理。可在设置页关闭 `composerNewline` 开关（或在插件配置里设 `composerNewline: false`）。会话运行中时，键盘发送走 dsh 的加速提交路径，因此不会遵循发送按钮仍然遵循的排队/插话偏好。
+dsh 聊天输入框原本回车发送、Shift+回车换行。本 bundle 把普通回车改为换行，发送改用 Cmd/Ctrl+回车或发送按钮。改写只作用于聊天输入框的 Lexical 编辑器：其他输入框的回车、以及斜杠命令/提及/文件菜单打开时的回车都保持上游行为；被改写的按键不会发送消息，输入法组词期间也不处理。唯一的例外是组词提交：如果语音输入法的自动排版让提交文本以换行结尾，监听器会先去掉末尾的换行串，再交给 Lexical。否则上游 Lexical 会为此派发一个 null 事件的 Enter，dsh 会把它当成真实回车并把半截草稿发出去。dsh 本来就会裁掉消息首尾的空白，因此草稿末尾的这次提交发送内容不变。这个保护覆盖 Chromium 系浏览器和 Safari；Firefox 把组词提交放到更晚的 `input` 事件里，仍保留上游风险。可在设置页关闭 `composerNewline` 开关（或在插件配置里设 `composerNewline: false`）；关闭后这个保护也会一并停用。会话运行中时，键盘发送走 dsh 的加速提交路径，因此不会遵循发送按钮仍然遵循的排队/插话偏好。
 
 ### 浏览器控制
 
@@ -264,7 +264,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - **飞书配置就是凭据。** webhook 地址内嵌机器人 hook token，签名密钥授权向该群发消息。两者都以明文保存在 profile patch 中，持有 owner 凭据的人（设置页）也能读到，`dsh --dump-config` 也会原样打印；请保护 profile 文件，并只给机器人发消息到目标群的权限。`feishuWebhook: ''` 会立即停止投递。
 - **不要新增会拦截内联脚本的 CSP。** dsh 自身的启动全局变量要求内联脚本权限；代理注入的不含 `'unsafe-inline'`（或未用 nonce 覆盖）的 CSP 会静默拦截它们，而页面仍能加载。
 
-8. **输入框回车 —— 客户端捕获监听。** 客户端半边在页面 document 上安装一个捕获阶段的 `keydown` 监听器。位于聊天输入框 Lexical 编辑器内（`[data-composer-card]` 中的 `[data-lexical-editor="true"]`）的普通回车会被取消，并重放成上游已经映射为换行的 Shift+回车；Cmd/Ctrl+回车仍然发送。斜杠命令、提及或文件菜单（`[data-trigger-menu]`）打开时，以及输入法组词期间，不执行改写。
+8. **输入框回车 —— 客户端捕获监听。** 客户端半边在页面 document 上安装捕获阶段的 `keydown` 与 `compositionend` 监听器。位于聊天输入框 Lexical 编辑器内（`[data-composer-card]` 中的 `[data-lexical-editor="true"]`）的普通回车会被取消，并重放成上游已经映射为换行的 Shift+回车；Cmd/Ctrl+回车仍然发送。斜杠命令、提及或文件菜单（`[data-trigger-menu]`）打开时，以及输入法组词期间，不执行 Enter 改写。在 Chromium 系浏览器和 Safari 中，`compositionend` 监听器会去掉提交文本末尾的换行串：Lexical 0.49 在组词数据以换行结尾时会派发一个 null 事件的 `ENTER_COMMAND`，上游 dsh keymap 会把它当成真实回车并提交。dsh 本来就会裁掉消息首尾的空白，因此草稿末尾的这次提交发送内容不变。Firefox 把提交推迟到更晚的 `input` 事件，因此这个监听器不覆盖它。
 
 9. **近期输出速度 —— 宿主投影加替换的 dock 单元。** 宿主注册 `devPluginsRecentTps` 会话投影，从紧凑的 assistant 流里折叠每个已结算 step 的首 token、消息时间与 provider 输出 token，按事件时钟裁剪到 6 分钟，并作为 wire 投影发给浏览器。客户端半边以同 id/同 order、更低 priority 重新注册官方 `activity` 单元（官方文档的替换缝），渲染计数加近 5 分钟速度，并自己渲染会话统计弹窗：保留整会话各行，追加近 5 分钟行；不再做 DOM 注入。宿主根据 `config.recentTps` 注入 `__DSH_DEV_PLUGINS_RECENT_TPS__` 开关。
 
@@ -278,7 +278,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - 浏览器控制需要 Chrome 120+ 并以“加载已解压”方式装扩展；attach 期间因 `debugger` 权限会显示 Chrome 自动化提示条。无头服务器没有 Chrome，bridge 空转，工具返回 `bridge_disconnected`。
 - patch 按 `$DSH_HOME` 与 `$DSH_PROFILE` 解析 `bridge/index.js`；若启动 `dsh web` 时没有这两个变量，则回退到 `~/.dsh` 和 `web` profile。用其他 profile 名时需要设置这两个变量（上游 CLI 会导出它们）。
 - 替换后的统计胶囊依赖 `conversation.composer.dock` 插槽契约、`sessionStats` 投影（或其 Chat 节点回退）、`chat` 标准 props，以及 `sessionProjections` 注册表里的 `devPluginsRecentTps`。若 dsh 去掉插槽契约，官方胶囊保持原样；缺少投影时读数回退到分页的 Chat 节点，而较早历史的 `firstTokenTime` 为 null，长会话可能一直不显示。
-- 输入框回车改写依赖 dsh 内部 DOM 标记（`[data-composer-card]`、`[data-lexical-editor="true"]`、`[data-trigger-menu]`）。若未来 dsh 改名，监听器找不到输入框便静默失效，恢复上游“回车发送”，不会破坏页面。
+- 输入框回车改写依赖 dsh 内部 DOM 标记（`[data-composer-card]`、`[data-lexical-editor="true"]`、`[data-trigger-menu]`）。若未来 dsh 改名，监听器找不到输入框便静默失效，恢复上游“回车发送”，不会破坏页面。组词末尾换行的处理还要求实例上的 `CompositionEvent.data` 可配置；浏览器拒绝覆盖时仍保留上游误提交风险，Firefox 的另一条组词路径也不覆盖。它会去掉提交末尾的换行串，所以如果继续在同一草稿里口述，正好落在这个提交边界上的段落分隔会丢失。
 - 登录表单与令牌别名依赖 `connection.admit` 与 `webserver/request` waterfall。任一缺失时中间件交回上游 `401`，插件其余功能继续工作。
 - 飞书投递依赖 `agent/status`、`agent/error`、`session/event` 的批准审计事件对，以及 `user-questions/request` waterfall。若未来 dsh 移除其中一项，对应事件类型会静默失效，浏览器半边继续工作。宿主必须能通过 HTTPS 访问 webhook（测试可用回环 HTTP）；消息不重试，设置以明文保存在 profile patch。
 - 浏览器通知在 `ctx.inject` 中解析 0.3 的嵌套服务 `uiSession.sessionStatus`；它缺失时只关闭通知，统计面板、TPS 胶囊、设置分区与输入框改写继续工作。通知订阅仍需要 `ctx.sessions`。通知要求页面保持打开，没有 service worker 或 push 订阅。客户端会话列表会把原始 `parentSessionId` 字段投影到行上的 `parentId`；两种形状都会抑制带父链接的行，因此子会话行不会再发通知。

@@ -1228,18 +1228,18 @@ class FakeKeyboardEvent {
   }
 }
 
-/** Fake page document that records the capture keydown listeners. */
+/** Fake page document that records the capture keydown and composition listeners. */
 function composerDocument() {
-  const listeners = new Set()
+  const listeners = { keydown: new Set(), compositionend: new Set() }
   return {
     listeners,
     addEventListener(type, listener, capture) {
-      assert.equal(type, 'keydown')
       assert.equal(capture, true)
-      listeners.add(listener)
+      assert.ok(type === 'keydown' || type === 'compositionend', type)
+      listeners[type].add(listener)
     },
     removeEventListener(type, listener) {
-      listeners.delete(listener)
+      listeners[type]?.delete(listener)
     },
   }
 }
@@ -1295,6 +1295,14 @@ function keydownEvent(target, overrides = {}) {
   return event
 }
 
+/** CompositionEvent stand-in whose `data` is a prototype getter, like the browser event. */
+function compositionEndEvent(target, data) {
+  const event = Object.create({ get data() { return data } })
+  event.type = 'compositionend'
+  event.target = target
+  return event
+}
+
 test('plain Enter in the chat composer becomes a line break, not a send', async () => {
   const client = await loadClientBundle()
   const previous = globalThis.KeyboardEvent
@@ -1303,9 +1311,10 @@ test('plain Enter in the chat composer becomes a line break, not a send', async 
     const document = composerDocument()
     const { target, dispatched } = composerTarget()
     const dispose = client.__test.installComposerEnterNewline(document)
-    assert.equal(document.listeners.size, 1)
+    assert.equal(document.listeners.keydown.size, 1)
+    assert.equal(document.listeners.compositionend.size, 1)
     const event = keydownEvent(target)
-    for (const listener of document.listeners) listener(event)
+    for (const listener of document.listeners.keydown) listener(event)
     assert.equal(event.prevented, true)
     assert.equal(event.stopped, true)
     assert.equal(dispatched.length, 1)
@@ -1314,7 +1323,8 @@ test('plain Enter in the chat composer becomes a line break, not a send', async 
     assert.equal(dispatched[0].shiftKey, true)
     assert.equal(dispatched[0].bubbles, true)
     dispose()
-    assert.equal(document.listeners.size, 0)
+    assert.equal(document.listeners.keydown.size, 0)
+    assert.equal(document.listeners.compositionend.size, 0)
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
     else globalThis.KeyboardEvent = previous
@@ -1340,11 +1350,12 @@ test('composer Enter rewrite leaves modifier chords and IME composition alone', 
     ]
     for (const overrides of cases) {
       const event = keydownEvent(target, overrides)
-      for (const listener of document.listeners) listener(event)
+      for (const listener of document.listeners.keydown) listener(event)
       assert.equal(event.prevented, false, JSON.stringify(overrides))
     }
     assert.equal(dispatched.length, 0)
-    document.listeners.clear()
+    document.listeners.keydown.clear()
+    document.listeners.compositionend.clear()
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
     else globalThis.KeyboardEvent = previous
@@ -1361,11 +1372,11 @@ test('composer Enter rewrite ignores other editors and an open suggestion menu',
     const outsideCardEditor = { closest: () => null }
     const outside = { closest: () => null }
     const outsideEvent = keydownEvent(outside)
-    for (const listener of document.listeners) listener(outsideEvent)
+    for (const listener of document.listeners.keydown) listener(outsideEvent)
     assert.equal(outsideEvent.prevented, false)
     const { target: menuTarget, dispatched } = composerTarget({ menuOpen: true })
     const menuEvent = keydownEvent(menuTarget)
-    for (const listener of document.listeners) listener(menuEvent)
+    for (const listener of document.listeners.keydown) listener(menuEvent)
     assert.equal(menuEvent.prevented, false)
     assert.equal(dispatched.length, 0)
     assert.equal(client.__test.composerLineBreakTarget(menuTarget), false)
@@ -1373,11 +1384,51 @@ test('composer Enter rewrite ignores other editors and an open suggestion menu',
       closest: (selector) => (selector === '[data-lexical-editor="true"]' ? outsideCardEditor : null),
     }
     const outsideCardEvent = keydownEvent(outsideCardTarget)
-    for (const listener of document.listeners) listener(outsideCardEvent)
+    for (const listener of document.listeners.keydown) listener(outsideCardEvent)
     assert.equal(outsideCardEvent.prevented, false)
-    document.listeners.clear()
+    document.listeners.keydown.clear()
+    document.listeners.compositionend.clear()
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
     else globalThis.KeyboardEvent = previous
+  }
+})
+
+test('trailing newlines in a composer composition commit are removed before dsh submits', async () => {
+  const client = await loadClientBundle()
+  const document = composerDocument()
+  try {
+    const { target } = composerTarget({ menuOpen: true })
+    const dispose = client.__test.installComposerEnterNewline(document)
+    const event = compositionEndEvent(target, '语音输入自动排版。\n\n')
+    for (const listener of document.listeners.compositionend) listener(event)
+    assert.equal(event.data, '语音输入自动排版。')
+    const oneNewline = compositionEndEvent(target, '单行\n')
+    for (const listener of document.listeners.compositionend) listener(oneNewline)
+    assert.equal(oneNewline.data, '单行')
+    const crlf = compositionEndEvent(target, '两行\r\n')
+    for (const listener of document.listeners.compositionend) listener(crlf)
+    assert.equal(crlf.data, '两行')
+    const onlyNewlines = compositionEndEvent(target, '\n\n')
+    for (const listener of document.listeners.compositionend) listener(onlyNewlines)
+    assert.equal(onlyNewlines.data, '')
+    const untouched = compositionEndEvent(target, '没有尾部换行')
+    for (const listener of document.listeners.compositionend) listener(untouched)
+    assert.equal(untouched.data, '没有尾部换行')
+    const loneCarriageReturn = compositionEndEvent(target, '保留\r')
+    for (const listener of document.listeners.compositionend) listener(loneCarriageReturn)
+    assert.equal(loneCarriageReturn.data, '保留\r')
+    const outside = compositionEndEvent({ closest: () => null }, '外部输入\n')
+    for (const listener of document.listeners.compositionend) listener(outside)
+    assert.equal(outside.data, '外部输入\n')
+    const sealed = compositionEndEvent(target, '不可扩展\n')
+    Object.seal(sealed)
+    for (const listener of document.listeners.compositionend) listener(sealed)
+    assert.equal(sealed.data, '不可扩展\n')
+    dispose()
+    assert.equal(document.listeners.compositionend.size, 0)
+  } finally {
+    document.listeners.keydown.clear()
+    document.listeners.compositionend.clear()
   }
 })
