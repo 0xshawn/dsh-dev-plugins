@@ -9,7 +9,7 @@ Add a plain-text draft box; drop the composition-end guard.
   complete but garbled string, not only a truncated one. The `compositionend`
   trailing-newline rewrite from 0.13.1 is removed, because it never covered
   that case and changed event data that the browser had already applied.
-- New **Draft** trigger in the composer dock opens a full-screen plain
+- New **Draft** trigger in the composer tools row opens a full-screen plain
   `<textarea>` that does not touch the chat composer or its Lexical/IME
   handling. On phones it fills the viewport; on desktop it is a centered
   dialog.

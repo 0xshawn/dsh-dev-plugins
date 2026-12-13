@@ -1740,7 +1740,7 @@ test('draft insertion keeps CRLF out of the composer state', async () => {
   )
 })
 
-test('the draft trigger resolves the editor beside its composer dock', async () => {
+test('the draft trigger resolves the editor beside its composer card', async () => {
   const client = await loadClientBundle()
   const editor = {}
   const card = {

@@ -96,7 +96,7 @@ dsh web --host 127.0.0.1 --port 3080 --no-open
     recentTps: true
     # 让聊天输入框的回车插入换行。
     composerNewline: true
-    # 在输入框下方增加普通文本草稿框。
+    # 在输入框工具区增加普通文本草稿框。
     draftBox: true
     # 启用浏览器控制 MCP 工具（重启 dsh web 后生效）。
     browserControl: true
@@ -194,12 +194,12 @@ dsh 聊天输入框原本回车发送、Shift+回车换行。本 bundle 把普�
 
 ### 草稿输入框
 
-部分安卓输入法（尤其是微信输入法的语音自动排版）在 Lexical 输入框里长段口述时会丢字或写出脏尾巴。输入框下方的 **草稿** 按钮改为打开一个全屏普通 `<textarea>`：没有 contenteditable、没有组词处理，就是普通文本编辑。
+部分安卓输入法（尤其是微信输入法的语音自动排版）在 Lexical 输入框里长段口述时会丢字或写出脏尾巴。输入框工具区的 **草稿** 按钮改为打开一个全屏普通 `<textarea>`：没有 contenteditable、没有组词处理，就是普通文本编辑。
 
 - **保存草稿**：把文本存进 `localStorage` 的 `dsh-dev-plugins:draft`，并显示保存时间。每个 origin（浏览器 profile + 站点）一份草稿，刷新后仍在。
 - **填入输入框**：通过聊天输入框自己的 Lexical 状态写入草稿（每行一段），然后关闭弹窗；确认后按发送按钮发出。输入框已有内容时会先询问是否替换。
 - **删除草稿**：同时清空文本框和已保存的副本。
-- 有未保存修改时关闭会先保存；`Escape` 关闭。手机上弹窗铺满视口，桌面端是居中面板。
+- 有未保存修改时关闭会先保存；`Escape` 关闭。浏览器拒绝存储时，第一次关闭会报错并保留文本，第二次关闭会放弃未保存内容。手机上弹窗铺满视口，桌面端是居中面板。
 - 可在设置页关闭 `draftBox` 开关（或在插件配置里设 `draftBox: false`）。
 
 ### 浏览器控制
@@ -288,7 +288,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 
 ## 兼容性
 
-- 目标版本为 dsh `0.3.0-alpha.1`（`hapi-deployment` 固定的版本）。两半及登录/统计流程已在隔离的 Web profile 上验证：固定令牌跳转、令牌表单、Cookie 交换、页面加载、通知/统计/输入框/TPS 全局变量、统计面板与设置分区。
+- 目标版本为 dsh `0.3.0-alpha.1`（`hapi-deployment` 固定的版本）。两半及登录/统计流程已在隔离的 Web profile 上验证：固定令牌跳转、令牌表单、Cookie 交换、页面加载、通知/统计/输入框/草稿/TPS 全局变量、统计面板与设置分区。
 - 声明范围：`engines.dsh >=0.3.0-0 <0.4.0-0`。不再支持 dsh 0.2.x；0.11.1 是最后一个支持它的版本。插件使用 0.3 的请求中间件、路由 `auth` 策略与 `connection.authentication` 注册表，0.2.x 均不存在。
 - 插件行仅适用于 Web profile；没有 `connection` 服务的 profile 中该行保持 inactive，安装也不会生效。
 - `npm install -g @deepseek-ai/dsh@<version>` 升级 dsh 不会改动 profile，插件继续可用；升级后重启 `dsh web` 即加载新版本。
@@ -296,7 +296,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - 浏览器控制需要 Chrome 120+ 并以“加载已解压”方式装扩展；attach 期间因 `debugger` 权限会显示 Chrome 自动化提示条。无头服务器没有 Chrome，bridge 空转，工具返回 `bridge_disconnected`。
 - patch 按 `$DSH_HOME` 与 `$DSH_PROFILE` 解析 `bridge/index.js`；若启动 `dsh web` 时没有这两个变量，则回退到 `~/.dsh` 和 `web` profile。用其他 profile 名时需要设置这两个变量（上游 CLI 会导出它们）。
 - 替换后的统计胶囊依赖 `conversation.composer.dock` 插槽契约、`sessionStats` 投影（或其 Chat 节点回退）、`chat` 标准 props，以及 `sessionProjections` 注册表里的 `devPluginsRecentTps`。若 dsh 去掉插槽契约，官方胶囊保持原样；缺少投影时读数回退到分页的 Chat 节点，而较早历史的 `firstTokenTime` 为 null，长会话可能一直不显示。
-- 输入框回车改写依赖 dsh 内部 DOM 标记（`[data-composer-card]`、`[data-lexical-editor="true"]`、`[data-trigger-menu]`）。若未来 dsh 改名，监听器找不到输入框便静默失效，恢复上游“回车发送”，不会破坏页面。组词末尾换行的处理还要求实例上的 `CompositionEvent.data` 可配置；浏览器拒绝覆盖时仍保留上游误提交风险，Firefox 的另一条组词路径也不覆盖。它会去掉提交末尾的换行串，所以如果继续在同一草稿里口述，正好落在这个提交边界上的段落分隔会丢失。
+- 输入框回车改写依赖 dsh 内部 DOM 标记（`[data-composer-card]`、`[data-lexical-editor="true"]`、`[data-trigger-menu]`）。若未来 dsh 改名，监听器找不到输入框便静默失效，恢复上游“回车发送”，不会破坏页面。草稿填入依赖 Lexical 根元素上的 `__lexicalEditor` 句柄与 `parseEditorState`/`setEditorState`；未来 dsh 去掉这个句柄时插入会失败并提示用户手动复制，已存草稿不受影响。
 - 登录表单与令牌别名依赖 `connection.admit` 与 `webserver/request` waterfall。任一缺失时中间件交回上游 `401`，插件其余功能继续工作。
 - 飞书投递依赖 `agent/status`、`agent/error`、`session/event` 的批准审计事件对，以及 `user-questions/request` waterfall。若未来 dsh 移除其中一项，对应事件类型会静默失效，浏览器半边继续工作。宿主必须能通过 HTTPS 访问 webhook（测试可用回环 HTTP）；消息不重试，设置以明文保存在 profile patch。
 - 浏览器通知在 `ctx.inject` 中解析 0.3 的嵌套服务 `uiSession.sessionStatus`；它缺失时只关闭通知，统计面板、TPS 胶囊、设置分区与输入框改写继续工作。通知订阅仍需要 `ctx.sessions`。通知要求页面保持打开，没有 push 订阅。点击由客户端注册的 service worker 处理：宿主路由 `/dsh-dev-plugins/sw.js` 不可达或来源不是安全上下文时，回退到页面通知与浏览器自身激活；worker 的标签表保存在内存里，Chrome 回收空闲 worker 后的第一次点击只能退回到聚焦标签页或第一个 dsh 标签页，下一次 view 上报后恢复映射。客户端会话列表会把原始 `parentSessionId` 字段投影到行上的 `parentId`；两种形状都会抑制带父链接的行，因此子会话行不会再发通知。

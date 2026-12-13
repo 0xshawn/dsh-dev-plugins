@@ -97,7 +97,7 @@ Override the `dsh-dev-plugins` row in the profile patch (`$DSH_HOME/profiles/web
     recentTps: true
     # Make Enter insert a line break in the chat composer.
     composerNewline: true
-    # Add a plain-text draft box under the composer.
+    # Add a plain-text draft box in the composer tools row.
     draftBox: true
     # Enable the browser-control MCP tools (applies after dsh web restarts).
     browserControl: true
@@ -348,7 +348,7 @@ the Send button still honours.
 
 Some Android input methods, WeType's voice auto-formatting in particular, can
 drop or garble a long dictation typed straight into the composer's Lexical
-editor. The **Draft** trigger in the composer dock opens a plain full-screen
+editor. The **Draft** trigger in the composer tools row opens a plain full-screen
 `<textarea>` instead — no contenteditable, no composition handling, just
 ordinary text editing.
 
@@ -360,8 +360,10 @@ ordinary text editing.
   Review it and press Send. If the composer already has text, the insertion
   asks before replacing it.
 - **Delete draft** clears the box and the stored copy.
-- Closing with unsaved changes saves first; `Escape` closes. On a phone the
-  dialog fills the viewport; on desktop it is a centered panel.
+- Closing with unsaved changes saves first; `Escape` closes. If the browser
+  refuses storage, the first close reports it and a second close dismisses
+  without saving. On a phone the dialog fills the viewport; on desktop it is a
+  centered panel.
 - Turn it off with the `draftBox` switch on the settings page (or
   `draftBox: false` in the plugin config).
 
