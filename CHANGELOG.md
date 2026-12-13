@@ -4,8 +4,8 @@
 
 Streamline the draft dialog.
 
-- Remove the dialog title and subtitle. The explanation now lives in the
-  textarea placeholder, so the editor starts at the top of the panel.
+- Remove the dialog title and subtitle. The textarea starts at the top of the
+  panel and uses a one-word `Draft` / `草稿` placeholder.
 - Deleting a draft now closes the dialog after clearing the stored copy. A
   failed deletion keeps the dialog open with its error.
 
