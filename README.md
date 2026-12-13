@@ -353,8 +353,8 @@ editor. The **Draft** trigger in the composer dock opens a plain full-screen
 ordinary text editing.
 
 - **Save draft** writes the text to `localStorage` under
-  `dsh-dev-plugins:draft` and shows the save time. One draft per browser
-  profile; a reload restores it.
+  `dsh-dev-plugins:draft` and shows the save time. One draft per origin
+  (browser profile + site); a reload restores it.
 - **Insert into composer** replaces the chat composer's contents through its
   own Lexical editor state, one paragraph per line, then closes the dialog.
   Review it and press Send. If the composer already has text, the insertion

@@ -13,7 +13,7 @@ Add a plain-text draft box; drop the composition-end guard.
   `<textarea>` that does not touch the chat composer or its Lexical/IME
   handling. On phones it fills the viewport; on desktop it is a centered
   dialog.
-- **Save draft** stores the text in `localStorage` under one key per browser,
+- **Save draft** stores the text in `localStorage` under one key per origin,
   with the save time shown in the status line. **Insert into composer**
   replaces the composer contents through the composer's own Lexical editor
   state (one paragraph per line), closes the dialog, and leaves the stock Send
