@@ -363,9 +363,9 @@ replace the Authorization header per request without changing the provider row:
 - **Baseline credential.** The provider row still resolves
   `OPEN_DESIGN_API_KEY`; keep that credential set even if you remove it from
   the rotation list, or the stock route fails before the header rewrite runs.
-- The active key, cooldown deadlines, and order survive restarts in
-  `$DSH_HOME/dsh-dev-plugins/key-rotation.json`. The read-only status route is
-  `dsh-dev-plugins/key-rotation/status`.
+- The active key, cooldown deadlines, and order survive restarts in one state
+  file per profile under `$DSH_HOME/dsh-dev-plugins/`. The read-only status
+  route is `dsh-dev-plugins/key-rotation/status`.
 
 The feature is off by default and only applies to the provider named by
 `keyRotationProvider`.

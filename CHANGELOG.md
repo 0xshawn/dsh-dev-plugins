@@ -10,9 +10,9 @@ Add sticky OpenDesign API-key rotation.
 - Rotate only on a quota-exhaustion signal (`QUOTA`/`ACCOUNT_QUOTA`, HTTP 402,
   or quota/balance wording). Rate, concurrency, and RPM limits do not rotate,
   so the provider-side prompt cache stays warm.
-- The active key is sticky and persisted in
-  `$DSH_HOME/dsh-dev-plugins/key-rotation.json`; exhausted keys cool for five
-  hours by default and never switch back while the current key still works.
+- The active key is sticky and persisted per profile under
+  `$DSH_HOME/dsh-dev-plugins/`; exhausted keys cool for five hours by default
+  and never switch back while the current key still works.
 - New settings group supports N keys with add, remove, reorder, per-key
   storage in the DSH credential store, and read-only active/cooldown status.
 - New config: `keyRotationEnabled` (off by default), `keyRotationProvider`,
