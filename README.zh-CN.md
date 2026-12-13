@@ -16,7 +16,7 @@
 | `/api` 的 Host/Origin 信任围栏 | 只接受 loopback、监听绑定的 IP 字面量和 `--trusted-host`；经代理的权威访问所有 RPC 返回 `403` | 把 `DSH_DEV_PLUGINS_TRUSTED_HOSTS` 中的权威追加进同一列表（`--trusted-host` 继续有效） |
 | 启动令牌 | 每个进程随机生成，重启后打印的登录 URL 会变 | 保留部署固定的 `DSH_WEB_TOKEN` 作为稳定别名，跳转到当前进程令牌 |
 | 首次登录 | 直接打开裸地址返回纯文本 `401`，必须使用打印出来的 `?token=` URL | 裸地址上提供 HTML 令牌输入框（`loginPage`，默认开启），提交后仍走上游的令牌交换 |
-| 后台提醒 | 标签页在后台时，任务完成或等待批准/回答都不可见 | 用浏览器通知提醒任务完成和待处理输入（`notifications`，默认开启） |
+| 后台提醒 | 标签页在后台时，任务完成或等待批准/回答都不可见 | 用浏览器通知提醒任务完成和待处理输入，点击后回到会话所在的标签页（`notifications`，默认开启） |
 | Token 用量历史 | 聊天统计条只显示当前会话，没有跨会话或工作区视图 | 增加侧边栏 **Token 统计** 页，从宿主持久化会话日志按工作区和日期聚合 provider 计费 token（`statsPage`，默认开启） |
 
 认证机制不变：浏览器仍需用启动令牌换取与权威绑定的签名会话 Cookie，每次 `/api` 请求仍先经过 Host/Origin 围栏。本插件只消除部署摩擦，不新增也不绕过访问控制。
@@ -133,9 +133,13 @@ bundle 还带一个手写、无需构建的浏览器客户端：监听 Session �
 
 多个标签页通过 localStorage 协调：聚焦标签页发布自己正在查看的会话，其他标签页对该会话不再发通知，并用认领机制避免隐藏标签页重复通知。客户端每 15 秒获取一次服务端 boot manifest，插件 bundle 版本变化时自动 reload，避免热更新后旧页面继续跑旧通知逻辑（首次引入该检查的这一版仍需手动刷新一次）。如果窗口期内会话因重试、排队的后续消息或新的待处理输入重新运行，通知会被取消，避免“失败后马上重试”这类无效通知。
 
-只有页面不可见或窗口失去焦点时才通知，且必须先获得浏览器的通知权限。页面会在第一次点击/按键时请求一次权限（按来源授权）。点击通知会把 dsh 窗口切到前台，并在当前页面打开被通知的会话。通知刻意不使用 `requireInteraction`：Chrome 会把它变成 `never_timeout`，macOS 则把这类通知交给独立的 alert helper 进程投递，点击涉及两个进程，可能让窗口到了最前却不是 key window，吞掉紧接着的一次页面点击。普通通知由 browser 进程直接投递，第一次点击即可打开被通知的会话；外观仍取决于“系统设置 → 通知”里 Chrome 的样式设置。代价是待确认/失败通知几秒后从屏幕收起，但仍留在通知中心，可以点开。子代理会话和已移除会话会被跳过，未知或尚未出现在列表中的会话不会被猜测成通知。插件配置 `notifications: false` 可关闭通知半边（输入框回车改写仍然生效）。
+只有页面不可见或窗口失去焦点时才通知，且必须先获得浏览器的通知权限。页面会在第一次点击/按键时请求一次权限（按来源授权）。
 
-限制：这里用的是页面级 Web Notification，不是 Web Push。dsh 页面必须保持打开（可以切到后台）；浏览器完全关闭后不会收到通知。通知权限需要安全上下文，因此使用 HTTPS 或 loopback，局域网纯 HTTP 不行。通知正文包含会话标题，锁屏预览可能暴露它。
+点击通知会回到已有的 dsh 标签页并打开被通知的会话。客户端注册一个由宿主提供的 service worker（路径 `dsh-dev-plugins/sw.js`，scope 落在部署根目录，也就是页面所在目录），通知统一通过它投递：点击时 worker 优先激活已经在查看该会话的标签页，再把会话 id 回传给页面打开。必须由 worker 接管点击，是因为 Chrome 一旦不再把页面当作页面通知的点击目标，就会改为新开标签页打开页面 URL，页面里的 `Notification.onclick` 根本不会执行。若 worker 无法注册（例如非安全上下文），客户端回退到页面通知，由浏览器自身激活；完全没有 dsh 标签页时，点击会打开部署根地址。
+
+通知刻意不使用 `requireInteraction`：Chrome 会把它变成 `never_timeout`，macOS 则把这类通知交给独立的 alert helper 进程投递，点击涉及两个进程，可能让窗口到了最前却不是 key window，吞掉紧接着的一次页面点击。普通通知由 browser 进程直接投递，第一次点击即可打开被通知的会话；外观仍取决于“系统设置 → 通知”里 Chrome 的样式设置。代价是待确认/失败通知几秒后从屏幕收起，但仍留在通知中心，可以点开。子代理会话和已移除会话会被跳过，未知或尚未出现在列表中的会话不会被猜测成通知。插件配置 `notifications: false` 可关闭通知半边（输入框回车改写仍然生效）。
+
+限制：这里用的是 Web Notification，不是 Web Push。dsh 页面必须保持打开（可以切到后台）；浏览器完全关闭后不会收到通知。通知权限与 worker 都需要安全上下文，因此使用 HTTPS 或 loopback，局域网纯 HTTP 不行。通知正文包含会话标题，锁屏预览可能暴露它。
 
 ### 飞书消息
 
@@ -247,7 +251,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 3. **登录表单 —— 请求中间件。** 同一个监听器对不带令牌、且 `connection.admit` 返回 `401` 的 GET index 请求返回令牌表单（内容为 HTML 的 `401`）；不带令牌、不受信任权威与其他方法交回上游；已持 Cookie 的浏览器打开别名 URL 时同样执行跳转。监听器先于上游令牌交换执行，而上游交换不会调用 `next()`。
 
 
-4. **通知 —— 客户端插件。** `package.json` 声明 `dsh.client`（`platform: web`）并导出 `./client`；`dsh-client-modules` 把浏览器 bundle 发给页面。客户端通过 `sessions` 与 `uiSession` 服务订阅 `ctx.uiSession.sessionStatus`，在本地发 Web Notification；`ctx.remote.$on('api-session/error')` 为下一次空闲转变提供失败详情。宿主侧只注入 `config.notifications` 对应的 `__DSH_DEV_PLUGINS_NOTIFY__` 开关。
+4. **通知 —— 客户端插件加 worker 路由。** `package.json` 声明 `dsh.client`（`platform: web`）并导出 `./client`；`dsh-client-modules` 把浏览器 bundle 发给页面。客户端通过 `sessions` 与 `uiSession` 服务订阅 `ctx.uiSession.sessionStatus`；`ctx.remote.$on('api-session/error')` 为下一次空闲转变提供失败详情。宿主注入 `config.notifications` 对应的 `__DSH_DEV_PLUGINS_NOTIFY__` 开关，并在精确路由 `/dsh-dev-plugins/sw.js` 上提供通知 worker（`auth: 'anonymous'`，静态脚本，`service-worker-allowed: /`）。客户端注册该 worker 并用 `registration.showNotification` 发通知；worker 的 `notificationclick` 聚焦已有标签页并回传会话 id，`message` 处理器维护每个标签页当前会话表。worker 不可用时回退到页面通知。
 5. **Token 统计 —— 宿主路由加客户端页面。** 每个会话日志被折叠成 provider usage 结算记录（`assistant/message`/`assistant/attempt` 的 usage 样本，处理替换与重试），并按会话 id 缓存。`session/event` 监听器把会话标脏，下次请求只重读变化部分。宿主在 `ctx.webServer` 上以 `auth: 'required'` 注册精确路由 `/dsh-dev-plugins/stats/data`，准入沿用上游的 Host/Origin 校验与凭据提供者。浏览器半边注册 `main` 面板与 `sidebar.panellist` 入口；宿主根据 `config.statsPage` 注入 `__DSH_DEV_PLUGINS_STATS__` 开关。
 6. **飞书同步 —— 宿主监听器。** `installFeishuNotifier` 订阅 `agent/status`、`agent/error`、`session/event`（`approval/asked` / `approval/decided` 审计对）和 `user-questions/request` waterfall。空闲转变先等 3 秒结算；批准、提问与计划确认等 1.5 秒，期间收到决定或回答就不发。webhook 地址和密钥在每次发送时通过 `.get()` 实时读取，因此设置页改完立即生效；地址为空时不做任何发送。请求由宿主用 Node HMAC-SHA256 签名并通过宿主自己的 `fetch` 发出，通知客户端看不到这两个值；设置页本身会读取它们以便编辑。
 
@@ -281,7 +285,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - 输入框回车改写依赖 dsh 内部 DOM 标记（`[data-composer-card]`、`[data-lexical-editor="true"]`、`[data-trigger-menu]`）。若未来 dsh 改名，监听器找不到输入框便静默失效，恢复上游“回车发送”，不会破坏页面。组词末尾换行的处理还要求实例上的 `CompositionEvent.data` 可配置；浏览器拒绝覆盖时仍保留上游误提交风险，Firefox 的另一条组词路径也不覆盖。它会去掉提交末尾的换行串，所以如果继续在同一草稿里口述，正好落在这个提交边界上的段落分隔会丢失。
 - 登录表单与令牌别名依赖 `connection.admit` 与 `webserver/request` waterfall。任一缺失时中间件交回上游 `401`，插件其余功能继续工作。
 - 飞书投递依赖 `agent/status`、`agent/error`、`session/event` 的批准审计事件对，以及 `user-questions/request` waterfall。若未来 dsh 移除其中一项，对应事件类型会静默失效，浏览器半边继续工作。宿主必须能通过 HTTPS 访问 webhook（测试可用回环 HTTP）；消息不重试，设置以明文保存在 profile patch。
-- 浏览器通知在 `ctx.inject` 中解析 0.3 的嵌套服务 `uiSession.sessionStatus`；它缺失时只关闭通知，统计面板、TPS 胶囊、设置分区与输入框改写继续工作。通知订阅仍需要 `ctx.sessions`。通知要求页面保持打开，没有 service worker 或 push 订阅。客户端会话列表会把原始 `parentSessionId` 字段投影到行上的 `parentId`；两种形状都会抑制带父链接的行，因此子会话行不会再发通知。
+- 浏览器通知在 `ctx.inject` 中解析 0.3 的嵌套服务 `uiSession.sessionStatus`；它缺失时只关闭通知，统计面板、TPS 胶囊、设置分区与输入框改写继续工作。通知订阅仍需要 `ctx.sessions`。通知要求页面保持打开，没有 push 订阅。点击由客户端注册的 service worker 处理：宿主路由 `/dsh-dev-plugins/sw.js` 不可达或来源不是安全上下文时，回退到页面通知与浏览器自身激活；worker 的标签表保存在内存里，Chrome 回收空闲 worker 后的第一次点击只能退回到聚焦标签页或第一个 dsh 标签页，下一次 view 上报后恢复映射。客户端会话列表会把原始 `parentSessionId` 字段投影到行上的 `parentId`；两种形状都会抑制带父链接的行，因此子会话行不会再发通知。
 - Token 统计依赖 `ctx.sessionQuery`（`listSessions` 与 `readSession`）、`ctx.workspaceRegistry`（可选；缺失时回退为按目录分组）以及 `ctx.webServer.register`。会话查询服务缺失时，数据路由返回 `503`，页面显示加载错误。
 - 别名令牌在启动时从入口 URL 捕获一次。宿主插件热重载会沿用捕获值；`dsh web` 重启会生成新的进程令牌，因此重启会打印新 URL，别名随之跳转。
 

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.14.0 — 2026-12-14
+
+Clicking a notification returns to the open tab again.
+
+- Chrome can drop the page as a page notification's click target. The click
+  then opens the page URL in a new tab and `Notification.onclick` never runs, so
+  the notified Session did not open in the tab the user already had.
+- The client now registers a notification service worker served by the Host at
+  `/dsh-dev-plugins/sw.js` with the deployment root as its scope, and shows
+  notifications through `registration.showNotification`. The worker has no
+  fetch handler.
+  Its `notificationclick` handler focuses an existing dsh tab, preferring one
+  that reports the notified Session, and posts the Session id back so the page
+  opens it.
+- Each page reports its main Session to the worker, so a click lands in the tab
+  that already shows that Session rather than an arbitrary one.
+- Fallbacks: an unavailable worker (insecure context, blocked registration)
+  keeps page notifications with the browser's own activation; a rejected
+  `showNotification` falls back to a page notification; with no open tab the
+  click opens the deployment root.
+- The worker route is anonymous because it serves a static script, and service
+  worker registration is same-origin only. `notifications: false` stops serving
+  it.
+
 ## 0.13.1 — 2026-12-13
 
 Keep IME auto-formatting from submitting half a draft.
