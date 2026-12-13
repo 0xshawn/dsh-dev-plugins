@@ -100,6 +100,12 @@ dsh web --host 127.0.0.1 --port 3080 --no-open
     draftBox: true
     # 启用浏览器控制 MCP 工具（重启 dsh web 后生效）。
     browserControl: true
+    # 当前 key 报额度耗尽时，按顺序在 open-design 路由的多把凭据之间轮换。
+    # key 明文只进凭据库，不写进这个文件。
+    keyRotationEnabled: false
+    keyRotationProvider: open-design
+    keyRotationCooldownHours: 5
+    keyRotationAccounts: []
 ```
 
 设置 → **开发插件** 提供同样的开关表单，不必手改此文件。
@@ -184,9 +190,34 @@ bundle 还带一个手写、无需构建的浏览器客户端：监听 Session �
 
 ### 设置页
 
-设置 → **开发插件** 是一张开关表单，每项 bundle 功能一个开关，默认全部打开：令牌登录页、浏览器通知、Token 统计页、近期输出速度、输入框回车换行、草稿输入框、浏览器控制。表单还包含两个飞书文本框 —— webhook 地址和签名密钥 —— 用来启用上面的宿主侧同步。写入走宿主配置表单，因此会作为普通插件配置写进 profile patch，重启后仍然保留。
+设置 → **开发插件** 是一张开关表单，每项 bundle 功能一个开关，默认全部打开：令牌登录页、浏览器通知、Token 统计页、近期输出速度、输入框回车换行、草稿输入框、浏览器控制。表单还包含 OpenDesign 密钥轮换分组，以及两个飞书文本框 —— webhook 地址和签名密钥 —— 用来启用上面的宿主侧同步。写入走宿主配置表单，因此会作为普通插件配置写进 profile patch，重启后仍然保留。
 
 宿主侧设置是 volatile 配置：运行中的插件实时读取，因此登录页、统计路由和飞书 webhook 改完立即生效，无需重启，Host 插件重载后也保持一致。作用于浏览器半边的开关（通知、统计入口、近期速度读数、回车换行、草稿输入框）需要刷新页面，页面在写入后会显示刷新提示条。浏览器控制是启动时拉起的 MCP 子进程，必须重启 `dsh web` 才生效。
+
+### OpenDesign 密钥轮换
+
+`open-design` provider 行只解析一个 `apiKeyEnv`，原生表达不了两份订阅。这个
+bundle 可以维护一份有序 key 列表，在请求头里替换 Authorization，不用改
+provider 行：
+
+- **粘性，不随机。** 当前 key 会持久化，只有 provider 报额度耗尽时才换。
+  成功的请求不会触发轮换，提示缓存会一直落在同一个账号上，直到额度用完。
+- **只认配额。** 触发条件是 `QUOTA` / `ACCOUNT_QUOTA`、HTTP 402，或错误正文
+  明确写额度/余额耗尽。429 里写的是速率、并发或 RPM 限制时属于暂时故障，
+  不轮换。
+- **按顺序接替。** 下一把是列表里下一个仍有 key、且不在冷却中的账号。耗尽
+  的 key 会冷却 `keyRotationCooldownHours` 小时（默认 5，对应 OpenDesign 的
+  5 小时窗口）。没有可用账号时返回原来的错误。
+- **支持 N 把 key。** 在 设置 → **开发插件** → **OpenDesign 密钥轮换**
+  里添加、删除、排序。key 值存进 DSH 凭据库的 `OPEN_DESIGN_API_KEY`、
+  `OPEN_DESIGN_API_KEY_2` 等引用；profile 配置里只存引用名。
+- **基线凭据。** provider 行仍会解析 `OPEN_DESIGN_API_KEY`；即使把它移出
+  轮换列表，也要保留这条凭据，否则宿主在替换请求头之前就会失败。
+- 当前 key、冷却截止时间和顺序保存在
+  `$DSH_HOME/dsh-dev-plugins/key-rotation.json`。只读状态路由是
+  `dsh-dev-plugins/key-rotation/status`。
+
+功能默认关闭，只作用于 `keyRotationProvider` 指定的 provider。
 
 ### 输入框：回车换行
 

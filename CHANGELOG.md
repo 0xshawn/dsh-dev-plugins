@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.16.0 — 2026-12-14
+
+Add sticky OpenDesign API-key rotation.
+
+- Keep an ordered list of credential references and replace the
+  `open-design` route's Authorization header with the active key, without
+  changing the provider row.
+- Rotate only on a quota-exhaustion signal (`QUOTA`/`ACCOUNT_QUOTA`, HTTP 402,
+  or quota/balance wording). Rate, concurrency, and RPM limits do not rotate,
+  so the provider-side prompt cache stays warm.
+- The active key is sticky and persisted in
+  `$DSH_HOME/dsh-dev-plugins/key-rotation.json`; exhausted keys cool for five
+  hours by default and never switch back while the current key still works.
+- New settings group supports N keys with add, remove, reorder, per-key
+  storage in the DSH credential store, and read-only active/cooldown status.
+- New config: `keyRotationEnabled` (off by default), `keyRotationProvider`,
+  `keyRotationCooldownHours`, and `keyRotationAccounts`.
+
 ## 0.15.1 — 2026-12-14
 
 Streamline the draft dialog.
