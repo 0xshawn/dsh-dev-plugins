@@ -186,7 +186,7 @@ bundle 还带一个手写、无需构建的浏览器客户端：监听 Session �
 
 dsh 聊天输入框原本回车发送、Shift+回车换行。本 bundle 把普通回车改为换行，发送改用 Cmd/Ctrl+回车或发送按钮。改写只作用于聊天输入框的 Lexical 编辑器：其他输入框的回车、以及斜杠命令/提及/文件菜单打开时的回车都保持上游行为；被改写的按键不会发送消息，输入法组词期间也不处理。唯一的例外是组词提交：如果语音输入法的自动排版让提交文本以换行结尾，监听器会先去掉末尾的换行串，再交给 Lexical。否则上游 Lexical 会为此派发一个 null 事件的 Enter，dsh 会把它当成真实回车并把半截草稿发出去。dsh 本来就会裁掉消息首尾的空白，因此草稿末尾的这次提交发送内容不变。这个保护覆盖 Chromium 系浏览器和 Safari；Firefox 把组词提交放到更晚的 `input` 事件里，仍保留上游风险。可在设置页关闭 `composerNewline` 开关（或在插件配置里设 `composerNewline: false`）；关闭后这个保护也会一并停用。会话运行中时，键盘发送走 dsh 的加速提交路径，因此不会遵循发送按钮仍然遵循的排队/插话偏好。
 
-Android 微信输入法的自动排版还会在整理多段口述时交替发送完整和截断的组词内容，最终提交只剩最后一段。Lexical 是从 DOM 文本提交的，改 `compositionend.data` 没有用。提交稳定 50ms 后，如果草稿里只剩这段截断文本，监听器用最长的一次组词更新替换整段，并在段落之间合成 Shift+Enter 来产生真实换行。草稿里已有其他文字、附件/引用 chip、正在组词，或最终提交短于 8 字符、没有 8 字符后缀/前缀重叠时，会跳过修复，避免误改草稿。原来的末尾换行剔除保持不变。
+Android 微信输入法的自动排版还会在整理多段口述时交替发送完整和截断的组词内容，最终提交只剩最后一段。Lexical 是从 DOM 文本提交的，改 `compositionend.data` 没有用。提交稳定 100ms 后（300ms、700ms 重试），如果草稿里只剩这段截断文本，监听器用最长的一次组词更新替换整段，并在段落之间合成 Shift+Enter 来产生真实换行；700ms 时如果被 Android 覆盖回去会再修一次。草稿里已有其他文字、附件/引用 chip、正在组词，或最终提交短于 8 字符、没有 8 字符后缀/前缀重叠时，会跳过修复，避免误改草稿。原来的末尾换行剔除保持不变。
 
 ### 浏览器控制
 
@@ -266,7 +266,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - **飞书配置就是凭据。** webhook 地址内嵌机器人 hook token，签名密钥授权向该群发消息。两者都以明文保存在 profile patch 中，持有 owner 凭据的人（设置页）也能读到，`dsh --dump-config` 也会原样打印；请保护 profile 文件，并只给机器人发消息到目标群的权限。`feishuWebhook: ''` 会立即停止投递。
 - **不要新增会拦截内联脚本的 CSP。** dsh 自身的启动全局变量要求内联脚本权限；代理注入的不含 `'unsafe-inline'`（或未用 nonce 覆盖）的 CSP 会静默拦截它们，而页面仍能加载。
 
-8. **输入框回车 —— 客户端捕获监听。** 客户端半边在页面 document 上安装捕获阶段的 `keydown`、`compositionstart`、`compositionupdate` 与 `compositionend` 监听器。位于聊天输入框 Lexical 编辑器内（`[data-composer-card]` 中的 `[data-lexical-editor="true"]`）的普通回车会被取消，并重放成上游已经映射为换行的 Shift+回车；Cmd/Ctrl+回车仍然发送。斜杠命令、提及或文件菜单（`[data-trigger-menu]`）打开时，以及输入法组词期间，不执行 Enter 改写。在 Chromium 系浏览器和 Safari 中，`compositionend` 监听器会去掉提交文本末尾的换行串：Lexical 0.49 在组词数据以换行结尾时会派发一个 null 事件的 `ENTER_COMMAND`，上游 dsh keymap 会把它当成真实回车并提交。同一个监听器还会记住最长的 `compositionupdate`。当 Android 微信输入法只提交它的截断后缀时，50ms 后用更长文本替换已经稳定的草稿，并在段落之间合成 Shift+Enter，让 Lexical 生成真实换行。dsh 本来就会裁掉消息首尾的空白，因此草稿末尾的这次提交发送内容不变。Firefox 把提交推迟到更晚的 `input` 事件，因此这个监听器不覆盖它。
+8. **输入框回车 —— 客户端捕获监听。** 客户端半边在页面 document 上安装捕获阶段的 `keydown`、`compositionstart`、`compositionupdate` 与 `compositionend` 监听器。位于聊天输入框 Lexical 编辑器内（`[data-composer-card]` 中的 `[data-lexical-editor="true"]`）的普通回车会被取消，并重放成上游已经映射为换行的 Shift+回车；Cmd/Ctrl+回车仍然发送。斜杠命令、提及或文件菜单（`[data-trigger-menu]`）打开时，以及输入法组词期间，不执行 Enter 改写。在 Chromium 系浏览器和 Safari 中，`compositionend` 监听器会去掉提交文本末尾的换行串：Lexical 0.49 在组词数据以换行结尾时会派发一个 null 事件的 `ENTER_COMMAND`，上游 dsh keymap 会把它当成真实回车并提交。同一个监听器还会记住最长的 `compositionupdate`。当 Android 微信输入法只提交它的截断后缀时，100ms 后用更长文本替换已经稳定的草稿，并在段落之间合成 Shift+Enter，让 Lexical 生成真实换行；300ms、700ms 重试，700ms 时如果被覆盖回去会再修一次。dsh 本来就会裁掉消息首尾的空白，因此草稿末尾的这次提交发送内容不变。Firefox 把提交推迟到更晚的 `input` 事件，因此这个监听器不覆盖它。
 
 9. **近期输出速度 —— 宿主投影加替换的 dock 单元。** 宿主注册 `devPluginsRecentTps` 会话投影，从紧凑的 assistant 流里折叠每个已结算 step 的首 token、消息时间与 provider 输出 token，按事件时钟裁剪到 6 分钟，并作为 wire 投影发给浏览器。客户端半边以同 id/同 order、更低 priority 重新注册官方 `activity` 单元（官方文档的替换缝），渲染计数加近 5 分钟速度，并自己渲染会话统计弹窗：保留整会话各行，追加近 5 分钟行；不再做 DOM 注入。宿主根据 `config.recentTps` 注入 `__DSH_DEV_PLUGINS_RECENT_TPS__` 开关。
 

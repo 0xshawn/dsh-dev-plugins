@@ -1507,7 +1507,7 @@ test('a truncated Android composition is repaired with line breaks after it sett
     for (const listener of document.listeners.compositionupdate) listener(compositionEvent('compositionupdate', target, full))
     text = final
     for (const listener of document.listeners.compositionend) listener(compositionEndEvent(target, `${final}\n\n`))
-    await new Promise((resolve) => setTimeout(resolve, 80))
+    await new Promise((resolve) => setTimeout(resolve, 200))
     assert.equal(text, full)
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
