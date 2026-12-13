@@ -917,8 +917,10 @@ test('apply registers the statistics panel and its sidebar entry', async () => {
   const browser = installBrowser()
   const previous = globalThis.__DSH_DEV_PLUGINS_STATS__
   const previousRecent = globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__
+  const previousDraft = globalThis.__DSH_DEV_PLUGINS_DRAFT__
   delete globalThis.__DSH_DEV_PLUGINS_STATS__
   globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__ = { enabled: false }
+  globalThis.__DSH_DEV_PLUGINS_DRAFT__ = { enabled: false }
   try {
     const seats = []
     const registrations = []
@@ -949,6 +951,8 @@ test('apply registers the statistics panel and its sidebar entry', async () => {
     else globalThis.__DSH_DEV_PLUGINS_STATS__ = previous
     if (previousRecent === undefined) delete globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__
     else globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__ = previousRecent
+    if (previousDraft === undefined) delete globalThis.__DSH_DEV_PLUGINS_DRAFT__
+    else globalThis.__DSH_DEV_PLUGINS_DRAFT__ = previousDraft
     browser.restore()
   }
 })
@@ -958,9 +962,11 @@ test('a disabled host statistics switch installs no panel', async () => {
   const browser = installBrowser()
   const previous = globalThis.__DSH_DEV_PLUGINS_STATS__
   const previousRecent = globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__
+  const previousDraft = globalThis.__DSH_DEV_PLUGINS_DRAFT__
   try {
     globalThis.__DSH_DEV_PLUGINS_STATS__ = { enabled: false }
     globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__ = { enabled: false }
+    globalThis.__DSH_DEV_PLUGINS_DRAFT__ = { enabled: false }
     const seats = []
     const fixture = fakeContext()
     fixture.ctx.slots = {
@@ -980,6 +986,8 @@ test('a disabled host statistics switch installs no panel', async () => {
     else globalThis.__DSH_DEV_PLUGINS_STATS__ = previous
     if (previousRecent === undefined) delete globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__
     else globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__ = previousRecent
+    if (previousDraft === undefined) delete globalThis.__DSH_DEV_PLUGINS_DRAFT__
+    else globalThis.__DSH_DEV_PLUGINS_DRAFT__ = previousDraft
     browser.restore()
   }
 })
@@ -1211,8 +1219,10 @@ test('apply installs the replaced activity pill while its host switch is on', as
   const browser = installBrowser()
   const previousStats = globalThis.__DSH_DEV_PLUGINS_STATS__
   const previousRecent = globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__
+  const previousDraft = globalThis.__DSH_DEV_PLUGINS_DRAFT__
   delete globalThis.__DSH_DEV_PLUGINS_STATS__
   delete globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__
+  globalThis.__DSH_DEV_PLUGINS_DRAFT__ = { enabled: false }
   try {
     const seats = []
     const registrations = []
@@ -1257,6 +1267,8 @@ test('apply installs the replaced activity pill while its host switch is on', as
     else globalThis.__DSH_DEV_PLUGINS_STATS__ = previousStats
     if (previousRecent === undefined) delete globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__
     else globalThis.__DSH_DEV_PLUGINS_RECENT_TPS__ = previousRecent
+    if (previousDraft === undefined) delete globalThis.__DSH_DEV_PLUGINS_DRAFT__
+    else globalThis.__DSH_DEV_PLUGINS_DRAFT__ = previousDraft
     browser.restore()
   }
 })
@@ -1282,6 +1294,7 @@ test('the settings section exposes one switch per bundle feature', async () => {
       statsPage: true,
       recentTps: true,
       composerNewline: true,
+      draftBox: true,
       browserControl: true,
     },
   }
@@ -1342,10 +1355,10 @@ test('the settings section exposes one switch per bundle feature', async () => {
   }
   const page = components[0]({ t: (key) => key })
   const switches = flatten(page).filter((node) => node.type === 'button' && node.props.role === 'switch')
-  assert.equal(switches.length, 6)
+  assert.equal(switches.length, 7)
   assert.deepEqual(
     switches.map((node) => node.props['aria-label']),
-    ['loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'browserControl'],
+    ['loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'draftBox', 'browserControl'],
   )
   assert.equal(switches[0].props['aria-checked'], 'true')
   switches[0].props.onClick()
@@ -1492,12 +1505,12 @@ class FakeKeyboardEvent {
 
 /** Fake page document that records the capture keydown and composition listeners. */
 function composerDocument() {
-  const listeners = { keydown: new Set(), compositionend: new Set() }
+  const listeners = { keydown: new Set() }
   return {
     listeners,
     addEventListener(type, listener, capture) {
       assert.equal(capture, true)
-      assert.ok(type === 'keydown' || type === 'compositionend', type)
+      assert.equal(type, 'keydown')
       listeners[type].add(listener)
     },
     removeEventListener(type, listener) {
@@ -1557,14 +1570,6 @@ function keydownEvent(target, overrides = {}) {
   return event
 }
 
-/** CompositionEvent stand-in whose `data` is a prototype getter, like the browser event. */
-function compositionEndEvent(target, data) {
-  const event = Object.create({ get data() { return data } })
-  event.type = 'compositionend'
-  event.target = target
-  return event
-}
-
 test('plain Enter in the chat composer becomes a line break, not a send', async () => {
   const client = await loadClientBundle()
   const previous = globalThis.KeyboardEvent
@@ -1574,7 +1579,6 @@ test('plain Enter in the chat composer becomes a line break, not a send', async 
     const { target, dispatched } = composerTarget()
     const dispose = client.__test.installComposerEnterNewline(document)
     assert.equal(document.listeners.keydown.size, 1)
-    assert.equal(document.listeners.compositionend.size, 1)
     const event = keydownEvent(target)
     for (const listener of document.listeners.keydown) listener(event)
     assert.equal(event.prevented, true)
@@ -1586,7 +1590,6 @@ test('plain Enter in the chat composer becomes a line break, not a send', async 
     assert.equal(dispatched[0].bubbles, true)
     dispose()
     assert.equal(document.listeners.keydown.size, 0)
-    assert.equal(document.listeners.compositionend.size, 0)
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
     else globalThis.KeyboardEvent = previous
@@ -1617,7 +1620,6 @@ test('composer Enter rewrite leaves modifier chords and IME composition alone', 
     }
     assert.equal(dispatched.length, 0)
     document.listeners.keydown.clear()
-    document.listeners.compositionend.clear()
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
     else globalThis.KeyboardEvent = previous
@@ -1649,48 +1651,128 @@ test('composer Enter rewrite ignores other editors and an open suggestion menu',
     for (const listener of document.listeners.keydown) listener(outsideCardEvent)
     assert.equal(outsideCardEvent.prevented, false)
     document.listeners.keydown.clear()
-    document.listeners.compositionend.clear()
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
     else globalThis.KeyboardEvent = previous
   }
 })
 
-test('trailing newlines in a composer composition commit are removed before dsh submits', async () => {
+test('the draft box stores, reloads, and deletes one plain-text draft', async () => {
   const client = await loadClientBundle()
-  const document = composerDocument()
-  try {
-    const { target } = composerTarget({ menuOpen: true })
-    const dispose = client.__test.installComposerEnterNewline(document)
-    const event = compositionEndEvent(target, '语音输入自动排版。\n\n')
-    for (const listener of document.listeners.compositionend) listener(event)
-    assert.equal(event.data, '语音输入自动排版。')
-    const oneNewline = compositionEndEvent(target, '单行\n')
-    for (const listener of document.listeners.compositionend) listener(oneNewline)
-    assert.equal(oneNewline.data, '单行')
-    const crlf = compositionEndEvent(target, '两行\r\n')
-    for (const listener of document.listeners.compositionend) listener(crlf)
-    assert.equal(crlf.data, '两行')
-    const onlyNewlines = compositionEndEvent(target, '\n\n')
-    for (const listener of document.listeners.compositionend) listener(onlyNewlines)
-    assert.equal(onlyNewlines.data, '')
-    const untouched = compositionEndEvent(target, '没有尾部换行')
-    for (const listener of document.listeners.compositionend) listener(untouched)
-    assert.equal(untouched.data, '没有尾部换行')
-    const loneCarriageReturn = compositionEndEvent(target, '保留\r')
-    for (const listener of document.listeners.compositionend) listener(loneCarriageReturn)
-    assert.equal(loneCarriageReturn.data, '保留\r')
-    const outside = compositionEndEvent({ closest: () => null }, '外部输入\n')
-    for (const listener of document.listeners.compositionend) listener(outside)
-    assert.equal(outside.data, '外部输入\n')
-    const sealed = compositionEndEvent(target, '不可扩展\n')
-    Object.seal(sealed)
-    for (const listener of document.listeners.compositionend) listener(sealed)
-    assert.equal(sealed.data, '不可扩展\n')
-    dispose()
-    assert.equal(document.listeners.compositionend.size, 0)
-  } finally {
-    document.listeners.keydown.clear()
-    document.listeners.compositionend.clear()
+  const store = new Map()
+  const storage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
   }
+  assert.deepEqual(client.__test.readDraft(storage), { text: '', savedAt: null })
+  const savedAt = client.__test.writeDraft(storage, '第一行\n第二行')
+  assert.equal(typeof savedAt, 'number')
+  assert.deepEqual(client.__test.readDraft(storage), { text: '第一行\n第二行', savedAt })
+  assert.deepEqual(client.__test.readDraft({ getItem: () => '{' }), { text: '', savedAt: null })
+  assert.deepEqual(client.__test.readDraft(null), { text: '', savedAt: null })
+  assert.equal(client.__test.writeDraft(null, 'x'), null)
+  assert.equal(client.__test.writeDraft(storage, 3), null)
+  assert.equal(client.__test.deleteDraft(storage), true)
+  assert.deepEqual(client.__test.readDraft(storage), { text: '', savedAt: null })
+  assert.equal(client.__test.deleteDraft(null), false)
+})
+
+test('draft insertion replaces the composer contents through the Lexical state', async () => {
+  const client = await loadClientBundle()
+  const applied = []
+  const editorElement = {
+    __lexicalEditor: {
+      parseEditorState(serialized) {
+        return JSON.parse(serialized)
+      },
+      setEditorState(state) {
+        applied.push(state)
+      },
+      focus() {
+        applied.push('focus')
+      },
+    },
+  }
+  assert.equal(client.__test.insertDraftIntoComposer(editorElement, '第一行\n\n第三行'), true)
+  assert.equal(applied.length, 2)
+  const paragraphs = applied[0].root.children
+  assert.deepEqual(
+    paragraphs.map((paragraph) => paragraph.children.map((node) => node.text).join('')),
+    ['第一行', '', '第三行'],
+  )
+  assert.deepEqual(paragraphs[1].children, [])
+  assert.equal(applied[1], 'focus')
+  assert.equal(client.__test.insertDraftIntoComposer(editorElement, '  '), false)
+  assert.equal(client.__test.insertDraftIntoComposer({}, 'x'), false)
+  assert.equal(
+    client.__test.insertDraftIntoComposer(
+      {
+        __lexicalEditor: {
+          parseEditorState() {
+            throw new Error('bad state')
+          },
+          setEditorState() {},
+        },
+      },
+      'x',
+    ),
+    false,
+  )
+})
+
+test('draft insertion keeps CRLF out of the composer state', async () => {
+  const client = await loadClientBundle()
+  const applied = []
+  const editorElement = {
+    __lexicalEditor: {
+      parseEditorState: (serialized) => JSON.parse(serialized),
+      setEditorState: (state) => applied.push(state),
+      focus() {
+        applied.push('focus')
+      },
+    },
+  }
+  assert.equal(client.__test.insertDraftIntoComposer(editorElement, '一\r\n二'), true)
+  assert.deepEqual(
+    applied[0].root.children.map((paragraph) => paragraph.children.map((node) => node.text).join('')),
+    ['一', '二'],
+  )
+})
+
+test('the draft trigger resolves the editor beside its composer dock', async () => {
+  const client = await loadClientBundle()
+  const editor = {}
+  const card = {
+    querySelector: (selector) => (selector === '[data-lexical-editor="true"]' ? editor : null),
+  }
+  const root = {
+    querySelector: (selector) => (selector === '[data-composer-card]' ? card : null),
+  }
+  const dock = { parentElement: root }
+  const anchor = {
+    closest: (selector) => (selector === '[data-composer-dock]' ? dock : null),
+  }
+  assert.equal(client.__test.composerEditorNear(anchor, null), editor)
+})
+
+test('the draft box switch is read from the host-injected global', async () => {
+  const client = await loadClientBundle()
+  const previous = globalThis.__DSH_DEV_PLUGINS_DRAFT__
+  try {
+    delete globalThis.__DSH_DEV_PLUGINS_DRAFT__
+    assert.equal(client.__test.draftEnabled(), true)
+    globalThis.__DSH_DEV_PLUGINS_DRAFT__ = { enabled: false }
+    assert.equal(client.__test.draftEnabled(), false)
+  } finally {
+    if (previous === undefined) delete globalThis.__DSH_DEV_PLUGINS_DRAFT__
+    else globalThis.__DSH_DEV_PLUGINS_DRAFT__ = previous
+  }
+})
+
+test('the draft save time is a 24-hour clock', async () => {
+  const client = await loadClientBundle()
+  const time = new Date(2026, 11, 14, 17, 5).getTime()
+  assert.equal(client.__test.formatDraftTime(time), '17:05')
+  assert.equal(client.__test.formatDraftTime(new Date(2026, 11, 14, 9, 30).getTime()), '09:30')
 })

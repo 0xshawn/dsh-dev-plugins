@@ -97,6 +97,8 @@ Override the `dsh-dev-plugins` row in the profile patch (`$DSH_HOME/profiles/web
     recentTps: true
     # Make Enter insert a line break in the chat composer.
     composerNewline: true
+    # Add a plain-text draft box under the composer.
+    draftBox: true
     # Enable the browser-control MCP tools (applies after dsh web restarts).
     browserControl: true
 ```
@@ -335,19 +337,32 @@ This bundle flips the plain Enter key: it now inserts a line break, and a
 message is sent with Cmd/Ctrl+Enter or the Send button. The rewrite targets the
 composer's Lexical editor only — a plain Enter in any other input, and Enter
 while a slash-command, mention, or file menu is open, keep their stock
-behaviour. IME composition is left alone, except that a trailing newline run in
-a composition commit is removed before Lexical sees it: the bundled Lexical
-otherwise dispatches a synthetic Enter when a voice input method's
-auto-formatting ends the commit with a newline, and dsh submits half the draft
-without any send chord. dsh already trims trailing whitespace at the message
-edges, so a commit at the end of a draft sends the same text. This guard covers
-Chromium-based browsers and Safari; Firefox delivers the composition commit
-through a later `input` event, so the stock risk remains there. Turn the feature
-off with the `composerNewline` switch on the settings page (or
-`composerNewline: false` in the plugin config); turning it off also disables
-this guard. While a session is running, the keyboard send uses dsh's
+behaviour. IME composition is left alone. Turn the feature off with the
+`composerNewline` switch on the settings page (or `composerNewline: false` in
+the plugin config). While a session is running, the keyboard send uses dsh's
 accelerated submit, so it does not follow the busy-Enter queue/steer preference
 the Send button still honours.
+
+### Draft box
+
+Some Android input methods, WeType's voice auto-formatting in particular, can
+drop or garble a long dictation typed straight into the composer's Lexical
+editor. The **Draft** trigger in the composer dock opens a plain full-screen
+`<textarea>` instead — no contenteditable, no composition handling, just
+ordinary text editing.
+
+- **Save draft** writes the text to `localStorage` under
+  `dsh-dev-plugins:draft` and shows the save time. One draft per browser
+  profile; a reload restores it.
+- **Insert into composer** replaces the chat composer's contents through its
+  own Lexical editor state, one paragraph per line, then closes the dialog.
+  Review it and press Send. If the composer already has text, the insertion
+  asks before replacing it.
+- **Delete draft** clears the box and the stored copy.
+- Closing with unsaved changes saves first; `Escape` closes. On a phone the
+  dialog fills the viewport; on desktop it is a centered panel.
+- Turn it off with the `draftBox` switch on the settings page (or
+  `draftBox: false` in the plugin config).
 
 ### Browser control
 
