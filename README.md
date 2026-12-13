@@ -16,7 +16,7 @@ Stock `dsh web` is built for a browser on the same machine. Five things are miss
 | `/api` Host/Origin fence | accepts loopback, the listener's bind literal, and `--trusted-host` only; every RPC answers `403` for a proxy authority | appends `DSH_DEV_PLUGINS_TRUSTED_HOSTS` authorities to the same list (`--trusted-host` keeps working) |
 | Launch token | random per process; a restart changes the stamped login URL | keeps the deployment's fixed `DSH_WEB_TOKEN` as a stable alias that redirects to the current process token |
 | First login | opening the bare deployment URL answers a plain `401`, so the token must come from the printed `?token=` URL | serves an HTML token form on the bare URL (`loginPage`, default on) and feeds the submitted token back into the stock exchange |
-| Background attention | a finished session or a pending approval/question stays invisible while the tab is in the background | raises a Web Notification for completion and for pending input (`notifications`, default on) |
+| Background attention | a finished session or a pending approval/question stays invisible while the tab is in the background | raises a Web Notification for completion and for pending input and returns to the tab that hosts the Session on click (`notifications`, default on) |
 | Token usage history | the chat stats strip only shows the open Session; there is no workspace or cross-session view | adds a sidebar **Token usage** page that aggregates provider-billed tokens by workspace and day from the Host's durable session logs (`statsPage`, default on) |
 
 Authentication is unchanged: the browser still has to exchange the launch token for the signed, authority-bound session cookie, and the Host/Origin fence still runs before every `/api` request. This plugin removes deployment friction; it does not bypass access control.
@@ -169,9 +169,21 @@ failures that immediately retry from producing an invalid notification.
 
 Notifications appear only while the page is hidden or the window is unfocused,
 and only after the browser grants notification permission. The page asks once on
-the first click or keypress; grant it for the deployment origin. Clicking a
-notification brings the dsh window back to the foreground and opens the notified
-Session in this page. Notifications are deliberately not pinned
+the first click or keypress; grant it for the deployment origin.
+
+The client registers a notification service worker, served by the Host at
+`dsh-dev-plugins/sw.js` with the deployment root as its scope, and shows
+notifications through it. That worker owns the click: it focuses an existing
+dsh tab — preferring one that already shows the notified Session — and posts
+the Session id back to the page, which opens it. Going through the worker is
+what keeps a click landing in the tab you already have open: when Chrome drops
+the page as a page notification's click target it opens the page URL in a new
+tab instead, and `Notification.onclick` never runs. If the worker cannot
+register (for example an insecure context), the client falls back to page
+notifications, where the browser's own activation applies. With no dsh tab open
+at all, the click opens the deployment root instead.
+
+Notifications are deliberately not pinned
 (`requireInteraction` off): Chrome turns that option into `never_timeout`, and
 macOS routes such a notification to an out-of-process alert helper, so the click
 involves two processes and can leave the window frontmost but not key, swallowing
@@ -184,9 +196,9 @@ skipped, and an unknown or not-yet-listed Session is never guessed into a
 notification. Set `notifications: false` in the plugin config to turn the
 notification half off (the composer Enter rewrite stays active).
 
-Limitations: this uses page Web Notifications, not Web Push. The dsh page must
-stay open in a tab (it may be backgrounded); a fully closed browser receives
-nothing. Permission requires a secure context, so use HTTPS or loopback, not
+Limitations: this uses Web Notifications, not Web Push. The dsh page must stay
+open in a tab (it may be backgrounded); a fully closed browser receives nothing.
+Permission and the worker need a secure context, so use HTTPS or loopback, not
 plain HTTP on a LAN address. Notification text includes the session title, so
 lock-screen previews may expose it.
 
@@ -435,13 +447,20 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 2. **Launch token — stable alias.** dsh 0.3 mints a random token per process and exposes no setting that pins it. The plugin listens to `webserver/entry-url` to capture that token, then prepends one `webserver/request` listener: a trusted GET `/` or `/index.html` carrying the fixed `DSH_WEB_TOKEN` receives a `303` to `./?token=<process token>`, and the stock exchange mints the session cookie. `connection.admit` runs before every redirect, so an untrusted authority, a failed credential verifier, and a request carrying no captured token never receive it. The alias therefore survives restarts without owning authentication; the process token remains the only accepted credential.
 3. **Login form — request middleware.** The same listener serves the token form to a trusted, unauthenticated GET index request with no token, and re-renders it with the error state when a token matches neither the alias nor the process token. Requests without a token, untrusted authorities, and other methods follow the stock implementation; an already-authenticated browser that opens the alias URL is redirected like any other alias request. The listener runs before the stock token exchange, which never calls `next()`.
 
-4. **Notifications — client plugin.** `package.json` declares `dsh.client` with
-   `platform: web` and exports `./client`; `dsh-client-modules` serves the
-   browser bundle to the page. The client subscribes to
-   `ctx.uiSession.sessionStatus` through the `sessions` and `uiSession`
-   services and raises local Web Notifications; `ctx.remote.$on('api-session/error')`
-   supplies failure details for the next idle transition. The Host only injects
-   the `__DSH_DEV_PLUGINS_NOTIFY__` feature flag from `config.notifications`.
+4. **Notifications — client plugin plus worker route.** `package.json` declares
+   `dsh.client` with `platform: web` and exports `./client`;
+   `dsh-client-modules` serves the browser bundle to the page. The client
+   subscribes to `ctx.uiSession.sessionStatus` through the `sessions` and
+   `uiSession` services; `ctx.remote.$on('api-session/error')` supplies failure
+   details for the next idle transition. The Host injects the
+   `__DSH_DEV_PLUGINS_NOTIFY__` feature flag from `config.notifications` and
+   serves the notification worker at the exact route
+   `/dsh-dev-plugins/sw.js` (`auth: 'anonymous'`, static script,
+   `service-worker-allowed: /`). The client registers that worker and shows
+   notifications through `registration.showNotification`; the worker's
+   `notificationclick` handler focuses an existing tab and posts the Session id
+   back, while its `message` handler keeps a per-tab Session table. Page
+   notifications stay as the fallback when the worker is unavailable.
 5. **Token statistics — Host route plus client panel.** Each Session log is
    folded into provider usage settlements (`assistant/message`/`assistant/attempt`
    usage samples, replacement and retry aware) and cached per Session id. A
@@ -514,7 +533,8 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 - The composer Enter rewrite depends on dsh-internal DOM markers (`[data-composer-card]`, `[data-lexical-editor="true"]`, `[data-trigger-menu]`). If a future dsh release renames them, the listener finds no composer and silently no-ops, restoring stock Enter-sends; it never breaks the page. The composition workaround also needs `CompositionEvent.data` to be configurable on the instance; a browser that refuses the override keeps the stock phantom-submit risk, and Firefox's separate composition path is not covered. It removes the trailing newline run, so a paragraph break placed exactly at the end of a commit is dropped if dictation continues in the same draft.
 - The login form and token alias rely on `connection.admit` and the `webserver/request` waterfall. If either is absent, the middleware delegates to the stock `401` and the rest of the plugin keeps working.
 - Feishu delivery needs `agent/status`, `agent/error`, the `session/event` approval audit pair, and the `user-questions/request` waterfall. If a future dsh version drops one, that event class stays silent while the browser half keeps working. The Host must reach the webhook over HTTPS (loopback HTTP is allowed for tests); messages are not retried, and the settings are stored in plain text in the profile patch.
-- Browser notifications resolve the nested `uiSession.sessionStatus` inside `ctx.inject`; when it is absent only notifications stay off, while the stats panel, TPS pill, settings section, and composer rewrite keep running. `ctx.sessions` remains required by the notification subscription. The page must stay open for notifications; there is no service worker or push subscription. the client session list projects the raw `parentSessionId` field onto rows as `parentId`; both shapes suppress a row that carries a parent link, so subagent rows stop notifying.
+- Browser notifications resolve the nested `uiSession.sessionStatus` inside `ctx.inject`; when it is absent only notifications stay off, while the stats panel, TPS pill, settings section, and composer rewrite keep running. `ctx.sessions` remains required by the notification subscription. The page must stay open for notifications; there is no push subscription. The client session list projects the raw `parentSessionId` field onto rows as `parentId`; both shapes suppress a row that carries a parent link, so subagent rows stop notifying.
+- Notification clicks go through the service worker registered by the client. If the Host route `/dsh-dev-plugins/sw.js` is unreachable, or the origin is not a secure context, the client falls back to page notifications and the browser's own click activation. The worker holds the tab table in memory: after Chrome stops the idle worker, the first click falls back to the focused tab (or the first dsh tab) instead of the tab that was showing the Session; the next viewing update restores the mapping.
 - Token statistics need `ctx.sessionQuery` (`listSessions` and `readSession`), `ctx.workspaceRegistry` (optional; an absent registry falls back to per-directory grouping), and `ctx.webServer.register`. When the session query service is missing, the data route answers `503` and the panel shows its load error.
 - The alias token is captured once from the startup entry URL. A host-plugin reload keeps the captured value; a `dsh web` restart minted a new process token, so restart reprints the new URL and the alias follows it.
 

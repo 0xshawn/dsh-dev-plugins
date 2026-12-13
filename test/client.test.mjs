@@ -62,6 +62,7 @@ function installBrowser(overrides = {}) {
   const store = new Map()
   const listeners = new Map()
   const document = {
+    baseURI: overrides.baseURI ?? 'https://dsh.test/',
     visibilityState: overrides.visibilityState ?? 'hidden',
     hasFocus: () => overrides.focused ?? false,
     addEventListener(type, listener) {
@@ -87,6 +88,60 @@ function installBrowser(overrides = {}) {
       else globalThis.localStorage = previous.localStorage
       if (previous.config === undefined) delete globalThis.__DSH_DEV_PLUGINS_NOTIFY__
       else globalThis.__DSH_DEV_PLUGINS_NOTIFY__ = previous.config
+    },
+  }
+}
+
+/** Let pending promises run. */
+function settle() {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+/** Fake service-worker container that records registrations, notifications, and posts. */
+function installServiceWorker(overrides = {}) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const listeners = new Set()
+  const calls = { register: [], shown: [], posted: [] }
+  const active = {
+    postMessage(message) {
+      calls.posted.push(message)
+    },
+  }
+  const registration = {
+    active: overrides.active === false ? null : active,
+    showNotification(title, options) {
+      calls.shown.push({ title, options })
+      return overrides.rejectShown === true ? Promise.reject(new Error('rejected')) : Promise.resolve()
+    },
+  }
+  const container = {
+    controller: active,
+    ready: Promise.resolve(registration),
+    register(url, options) {
+      calls.register.push({ url, options })
+      return Promise.resolve(registration)
+    },
+    addEventListener(type, listener) {
+      if (type === 'message') listeners.add(listener)
+    },
+    removeEventListener(type, listener) {
+      if (type === 'message') listeners.delete(listener)
+    },
+  }
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { language: 'en-US', serviceWorker: container },
+  })
+  return {
+    calls,
+    container,
+    registration,
+    emitMessage(data) {
+      for (const listener of listeners) listener({ data })
+    },
+    restore() {
+      if (previous === undefined) delete globalThis.navigator
+      else Object.defineProperty(globalThis, 'navigator', previous)
     },
   }
 }
@@ -442,6 +497,213 @@ test('a notification click still closes when workspace navigation is unavailable
   }
 })
 
+test('notifications go through the worker once it is active', async () => {
+  const client = await loadClientBundle()
+  FakeNotification.reset('granted')
+  const browser = installBrowser({ visibilityState: 'hidden' })
+  const worker = installServiceWorker()
+  try {
+    const dispose = client.__test.installNotificationWorker()
+    await settle()
+    assert.deepEqual(worker.calls.register, [
+      { url: 'https://dsh.test/dsh-dev-plugins/sw.js', options: { scope: 'https://dsh.test/' } },
+    ])
+    const shown = client.__test.announce({
+      title: 'Task finished',
+      body: 'Done',
+      tag: 's1:complete',
+      sessionId: 's1',
+      notifyKind: 'complete',
+      mainSession: false,
+    })
+    assert.equal(shown, undefined)
+    assert.equal(worker.calls.shown.length, 1)
+    assert.equal(worker.calls.shown[0].title, 'Task finished')
+    assert.deepEqual(worker.calls.shown[0].options.data, { sessionId: 's1' })
+    assert.equal('requireInteraction' in worker.calls.shown[0].options, false)
+    // The page constructor is only the fallback now.
+    assert.equal(FakeNotification.sent.length, 0)
+    dispose()
+  } finally {
+    worker.restore()
+    browser.restore()
+  }
+})
+
+test('a rejected worker notification falls back to the page', async () => {
+  const client = await loadClientBundle()
+  FakeNotification.reset('granted')
+  const browser = installBrowser({ visibilityState: 'hidden' })
+  const worker = installServiceWorker({ rejectShown: true })
+  try {
+    const dispose = client.__test.installNotificationWorker()
+    await settle()
+    client.__test.announce({ title: 'Task finished', body: 'Done', tag: 's1:complete', sessionId: 's1', mainSession: false })
+    await settle()
+    assert.equal(worker.calls.shown.length, 1)
+    assert.equal(FakeNotification.sent.length, 1)
+    dispose()
+  } finally {
+    worker.restore()
+    browser.restore()
+  }
+})
+
+test('a worker message opens the notified session', async () => {
+  const client = await loadClientBundle()
+  const browser = installBrowser()
+  const worker = installServiceWorker()
+  const opened = []
+  try {
+    client.__test.installSessionOpener({
+      get: (name) => (name === 'uiWorkspace' ? { openSession: (sessionId) => opened.push(sessionId) } : undefined),
+    })
+    const dispose = client.__test.installNotificationWorker()
+    worker.emitMessage({ type: 'dsh-dev-plugins:open-session', sessionId: 's1' })
+    worker.emitMessage({ type: 'dsh-dev-plugins:open-session', sessionId: '' })
+    worker.emitMessage({ type: 'dsh-dev-plugins:unknown', sessionId: 's2' })
+    assert.deepEqual(opened, ['s1'])
+    dispose()
+  } finally {
+    client.__test.installSessionOpener({ get: () => undefined })
+    worker.restore()
+    browser.restore()
+  }
+})
+
+test('the page reports its main session to the worker', async () => {
+  const client = await loadClientBundle()
+  const browser = installBrowser({ visibilityState: 'hidden' })
+  const worker = installServiceWorker()
+  try {
+    const dispose = client.__test.installNotificationWorker()
+    await settle()
+    const sessions = { list: { getSnapshot: () => ({ byId: { s1: { retainedBy: { mainView: 1 } } } }) } }
+    client.__test.syncViewing(sessions)
+    assert.deepEqual(worker.calls.posted, [
+      { type: 'dsh-dev-plugins:viewing', sessionId: 's1', focused: false },
+    ])
+    // An unchanged view is not posted again inside the refresh window.
+    client.__test.syncViewing(sessions)
+    assert.equal(worker.calls.posted.length, 1)
+    dispose()
+  } finally {
+    worker.restore()
+    browser.restore()
+  }
+})
+
+test('the page reports its main session before the worker controls the tab', async () => {
+  const client = await loadClientBundle()
+  const browser = installBrowser({ visibilityState: 'hidden' })
+  const worker = installServiceWorker()
+  worker.container.controller = null
+  try {
+    const dispose = client.__test.installNotificationWorker()
+    await settle()
+    const sessions = { list: { getSnapshot: () => ({ byId: { s1: { retainedBy: { mainView: 1 } } } }) } }
+    client.__test.syncViewing(sessions)
+    assert.deepEqual(worker.calls.posted, [
+      { type: 'dsh-dev-plugins:viewing', sessionId: 's1', focused: false },
+    ])
+    dispose()
+  } finally {
+    worker.restore()
+    browser.restore()
+  }
+})
+
+test('an unchanged view is re-posted after the refresh window', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  const client = await loadClientBundle()
+  const browser = installBrowser({ visibilityState: 'hidden' })
+  const worker = installServiceWorker()
+  try {
+    const dispose = client.__test.installNotificationWorker()
+    await settle()
+    const sessions = { list: { getSnapshot: () => ({ byId: { s1: { retainedBy: { mainView: 1 } } } }) } }
+    client.__test.syncViewing(sessions)
+    assert.equal(worker.calls.posted.length, 1)
+    t.mock.timers.tick(29999)
+    client.__test.syncViewing(sessions)
+    assert.equal(worker.calls.posted.length, 1)
+    t.mock.timers.tick(2)
+    client.__test.syncViewing(sessions)
+    assert.equal(worker.calls.posted.length, 2)
+    dispose()
+  } finally {
+    worker.restore()
+    browser.restore()
+  }
+})
+
+test('a worker click that arrives before the workspace resolves still opens the session', async () => {
+  const client = await loadClientBundle()
+  const browser = installBrowser()
+  const worker = installServiceWorker()
+  const opened = []
+  try {
+    client.__test.installSessionOpener({ get: () => undefined })
+    const dispose = client.__test.installNotificationWorker()
+    worker.emitMessage({ type: 'dsh-dev-plugins:open-session', sessionId: 's1' })
+    assert.deepEqual(opened, [])
+    client.__test.installSessionOpener({
+      get: (name) => (name === 'uiWorkspace' ? { openSession: (sessionId) => opened.push(sessionId) } : undefined),
+    })
+    assert.deepEqual(opened, ['s1'])
+    dispose()
+  } finally {
+    client.__test.installSessionOpener({ get: () => undefined })
+    worker.restore()
+    browser.restore()
+  }
+})
+
+test('a failed worker registration keeps page notifications', async () => {
+  const client = await loadClientBundle()
+  FakeNotification.reset('granted')
+  const browser = installBrowser({ visibilityState: 'hidden' })
+  const worker = installServiceWorker()
+  worker.container.register = () => Promise.reject(new Error('registration blocked'))
+  worker.container.ready = new Promise(() => {})
+  try {
+    const dispose = client.__test.installNotificationWorker()
+    await settle()
+    const notification = client.__test.announce({
+      title: 'Task finished',
+      body: 'Done',
+      tag: 's1:complete',
+      sessionId: 's1',
+      mainSession: false,
+    })
+    assert.ok(notification)
+    assert.equal(worker.calls.shown.length, 0)
+    assert.equal(FakeNotification.sent.length, 1)
+    dispose()
+  } finally {
+    worker.restore()
+    browser.restore()
+  }
+})
+
+test('an inactive worker registration keeps page notifications', async () => {
+  const client = await loadClientBundle()
+  FakeNotification.reset('granted')
+  const browser = installBrowser({ visibilityState: 'hidden' })
+  const worker = installServiceWorker({ active: false })
+  try {
+    const dispose = client.__test.installNotificationWorker()
+    await settle()
+    client.__test.announce({ title: 'Task finished', body: 'Done', tag: 's1:complete', sessionId: 's1', mainSession: false })
+    assert.equal(worker.calls.shown.length, 0)
+    assert.equal(FakeNotification.sent.length, 1)
+    dispose()
+  } finally {
+    worker.restore()
+    browser.restore()
+  }
+})
+
 test('apply subscribes to sessionStatus and notifies after the idle settle delay', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const client = await loadClientBundle()
@@ -456,7 +718,7 @@ test('apply subscribes to sessionStatus and notifies after the idle settle delay
     t.mock.timers.tick(client.__test.SETTLE_MS)
     assert.equal(FakeNotification.sent.length, 1)
     assert.match(FakeNotification.sent[0].title, /Task finished: Background task/u)
-    assert.equal(fixture.ctx.disposers.length, 4)
+    assert.equal(fixture.ctx.disposers.length, 5)
     fixture.ctx.disposers.forEach((dispose) => dispose?.())
   } finally {
     browser.restore()
