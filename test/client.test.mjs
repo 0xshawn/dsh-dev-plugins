@@ -1230,18 +1230,28 @@ class FakeKeyboardEvent {
 
 /** Fake page document that records the capture keydown and composition listeners. */
 function composerDocument() {
-  const listeners = { keydown: new Set(), compositionend: new Set() }
+  const listeners = {
+    keydown: new Set(),
+    compositionstart: new Set(),
+    compositionupdate: new Set(),
+    compositionend: new Set(),
+  }
   return {
     listeners,
     addEventListener(type, listener, capture) {
       assert.equal(capture, true)
-      assert.ok(type === 'keydown' || type === 'compositionend', type)
+      assert.ok(type in listeners, type)
       listeners[type].add(listener)
     },
     removeEventListener(type, listener) {
       listeners[type]?.delete(listener)
     },
   }
+}
+
+/** Remove every recorded listener without asserting the type. */
+function clearComposerListeners(document) {
+  for (const listeners of Object.values(document.listeners)) listeners.clear()
 }
 
 /** Fake keydown target: a Lexical composer editor inside the composer card. */
@@ -1296,11 +1306,16 @@ function keydownEvent(target, overrides = {}) {
 }
 
 /** CompositionEvent stand-in whose `data` is a prototype getter, like the browser event. */
-function compositionEndEvent(target, data) {
+function compositionEvent(type, target, data) {
   const event = Object.create({ get data() { return data } })
-  event.type = 'compositionend'
+  event.type = type
   event.target = target
   return event
+}
+
+/** compositionend stand-in. */
+function compositionEndEvent(target, data) {
+  return compositionEvent('compositionend', target, data)
 }
 
 test('plain Enter in the chat composer becomes a line break, not a send', async () => {
@@ -1312,6 +1327,8 @@ test('plain Enter in the chat composer becomes a line break, not a send', async 
     const { target, dispatched } = composerTarget()
     const dispose = client.__test.installComposerEnterNewline(document)
     assert.equal(document.listeners.keydown.size, 1)
+    assert.equal(document.listeners.compositionstart.size, 1)
+    assert.equal(document.listeners.compositionupdate.size, 1)
     assert.equal(document.listeners.compositionend.size, 1)
     const event = keydownEvent(target)
     for (const listener of document.listeners.keydown) listener(event)
@@ -1324,6 +1341,8 @@ test('plain Enter in the chat composer becomes a line break, not a send', async 
     assert.equal(dispatched[0].bubbles, true)
     dispose()
     assert.equal(document.listeners.keydown.size, 0)
+    assert.equal(document.listeners.compositionstart.size, 0)
+    assert.equal(document.listeners.compositionupdate.size, 0)
     assert.equal(document.listeners.compositionend.size, 0)
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
@@ -1354,8 +1373,7 @@ test('composer Enter rewrite leaves modifier chords and IME composition alone', 
       assert.equal(event.prevented, false, JSON.stringify(overrides))
     }
     assert.equal(dispatched.length, 0)
-    document.listeners.keydown.clear()
-    document.listeners.compositionend.clear()
+    clearComposerListeners(document)
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
     else globalThis.KeyboardEvent = previous
@@ -1386,8 +1404,7 @@ test('composer Enter rewrite ignores other editors and an open suggestion menu',
     const outsideCardEvent = keydownEvent(outsideCardTarget)
     for (const listener of document.listeners.keydown) listener(outsideCardEvent)
     assert.equal(outsideCardEvent.prevented, false)
-    document.listeners.keydown.clear()
-    document.listeners.compositionend.clear()
+    clearComposerListeners(document)
   } finally {
     if (previous === undefined) delete globalThis.KeyboardEvent
     else globalThis.KeyboardEvent = previous
@@ -1428,7 +1445,73 @@ test('trailing newlines in a composer composition commit are removed before dsh 
     dispose()
     assert.equal(document.listeners.compositionend.size, 0)
   } finally {
-    document.listeners.keydown.clear()
-    document.listeners.compositionend.clear()
+    clearComposerListeners(document)
+  }
+})
+
+test('a truncated Android voice commit is recognized, unrelated commits are not', async () => {
+  const client = await loadClientBundle()
+  const best = '第一：今天吃什么？\n第二：明天吃什么？\n第三：今天晚上几点睡？'
+  const final = '第三：今天晚上几点睡？？睡？点？几？'
+  assert.equal(client.__test.truncatedComposition(best, final), true)
+  assert.equal(client.__test.truncatedComposition('woxihuannizhidaoma', '你知道吗'), false)
+  assert.equal(client.__test.truncatedComposition('普通输入', '普通'), false)
+  assert.equal(client.__test.truncatedComposition(best, '完全不相关的另一段文字'), false)
+})
+
+test('a truncated Android composition is repaired with line breaks after it settles', async () => {
+  const client = await loadClientBundle()
+  const document = composerDocument()
+  const previous = globalThis.KeyboardEvent
+  globalThis.KeyboardEvent = FakeKeyboardEvent
+  let text = ''
+  let selected = false
+  const editor = {
+    get innerText() { return text },
+    hasAttribute: () => false,
+    querySelector: () => null,
+    focus: () => {},
+    closest: (selector) => (selector === '[data-composer-card]' ? card : null),
+    dispatchEvent: (event) => {
+      if (event.type === 'keydown' && event.shiftKey === true) text += '\n'
+      return true
+    },
+  }
+  const card = {
+    querySelector: (selector) => (selector === '[data-lexical-editor="true"]' ? editor : null),
+  }
+  const target = {
+    closest: (selector) => (selector === '[data-lexical-editor="true"]' ? editor : null),
+  }
+  document.execCommand = (command, _ui, value) => {
+    if (command !== 'insertText') return false
+    if (selected) {
+      text = ''
+      selected = false
+    }
+    text += value
+    return true
+  }
+  document.getSelection = () => ({
+    removeAllRanges() {},
+    addRange() { selected = true },
+  })
+  document.createRange = () => ({
+    selectNodeContents() { selected = true },
+  })
+  try {
+    client.__test.installComposerEnterNewline(document)
+    const full = '第一：今天吃什么？\n第二：明天吃什么？\n第三：今天晚上几点睡？'
+    const final = '第三：今天晚上几点睡？？睡？点？几？'
+    for (const listener of document.listeners.compositionstart) listener(compositionEvent('compositionstart', target, ''))
+    for (const listener of document.listeners.compositionupdate) listener(compositionEvent('compositionupdate', target, full))
+    text = final
+    for (const listener of document.listeners.compositionend) listener(compositionEndEvent(target, `${final}\n\n`))
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    assert.equal(text, full)
+  } finally {
+    if (previous === undefined) delete globalThis.KeyboardEvent
+    else globalThis.KeyboardEvent = previous
+    clearComposerListeners(document)
   }
 })

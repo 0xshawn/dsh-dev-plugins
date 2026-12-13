@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.13.2 — 2026-12-14
+
+Restore paragraphs that Android voice auto-formatting drops.
+
+- Android Chrome + WeChat IME auto-formatting alternates full and truncated
+  composition updates while formatting several dictated paragraphs. The final
+  commit can contain only the last paragraph. Lexical commits from the DOM, so
+  rewriting `compositionend.data` is a no-op there.
+- The client half remembers the longest `compositionupdate`. When the final
+  commit is a truncated suffix of it (at least 8 characters, 8-character
+  suffix/prefix overlap), a 50ms timer replaces the settled draft with the
+  longer text and inserts a synthetic Shift+Enter between paragraphs, which
+  makes Lexical create real line breaks.
+- The repair is skipped for drafts with prior text, attachment/quote chips, an
+  active composition, or a short/unrelated final commit. The trailing-newline
+  strip and the plain-Enter rewrite are unchanged.
+
 ## 0.13.1 — 2026-12-13
 
 Keep IME auto-formatting from submitting half a draft.
