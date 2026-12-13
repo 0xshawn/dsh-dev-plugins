@@ -64,6 +64,8 @@ test('quota detection separates exhaustion from rate and concurrency limits', ()
   assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: '5h limit exceeded' }), true)
   assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: 'allowance exhausted' }), true)
   assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: 'rate limit: insufficient balance' }), true)
+  assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: 'credit limit exceeded' }), true)
+  assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: 'quota depleted' }), true)
   assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: '余额不足' }), true)
   assert.equal(
     isQuotaFailure({
@@ -117,6 +119,7 @@ test('selection wraps in order and skips cooling or keyless accounts', () => {
 test('state survives a write and tolerates a corrupt file', async () => {
   const home = await tempHome()
   assert.equal(keyRotationStatePath(home, 'web'), join(home, 'dsh-dev-plugins', 'web-key-rotation.json'))
+  assert.equal(keyRotationStatePath(home, '../evil'), join(home, 'dsh-dev-plugins', '___evil-key-rotation.json'))
   const path = keyRotationStatePath(home)
   assert.deepEqual(readKeyRotationState(path), { version: 1, activeRef: '', cooldowns: {} })
   assert.equal(writeKeyRotationState(path, { activeRef: 'B', cooldowns: { A: 123 } }), true)
@@ -264,6 +267,67 @@ test('a stale concurrent failure does not cool the newly active key', async () =
   assert.equal(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY_2, undefined)
 })
 
+test('rotation stays terminal when no configured key resolves', async () => {
+  const home = await tempHome()
+  const ctx = fakeContext({
+    credentials: {
+      resolve: async () => undefined,
+    },
+  })
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath: join(home, 'state.json') },
+  )
+  await controller.reload()
+  let nextCalls = 0
+  const action = await ctx.listener('agent/request-error')(
+    {
+      agent: {},
+      turn: 1,
+      step: 1,
+      provider: 'open-design',
+      failure: { code: 'QUOTA', message: 'quota exhausted' },
+    },
+    async () => {
+      nextCalls += 1
+      return { kind: 'stop' }
+    },
+  )
+  assert.deepEqual(action, { kind: 'stop' })
+  assert.equal(nextCalls, 1)
+})
+
+test('a transient credential failure keeps the last good key', async () => {
+  const home = await tempHome()
+  let fail = false
+  const credentials = {
+    resolve: async (ref) => {
+      if (fail && ref === 'OPEN_DESIGN_API_KEY') throw new Error('store unavailable')
+      return { value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }
+    },
+  }
+  const ctx = fakeContext({ credentials })
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath: join(home, 'state.json') },
+  )
+  await controller.reload()
+  fail = true
+  await controller.reload()
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
+  const headers = new Headers()
+  ctx.listener('llm-pi-ai/request-headers')({ provider: 'open-design' }, headers, () => headers)
+  assert.equal(headers.get('authorization'), 'Bearer key-one')
+})
+
 test('the status route reports the active key, masks, and cooldowns', async () => {
   const home = await tempHome()
   const statePath = join(home, 'state.json')
@@ -333,4 +397,18 @@ test('the status route reports the active key, masks, and cooldowns', async () =
   assert.equal(body.accounts[0].active, false)
   assert.ok(body.accounts[0].coolingUntil > Date.now())
   assert.equal(body.accounts[1].active, true)
+
+  const rejected = {
+    status: 0,
+    body: '',
+    writeHead(status) {
+      this.status = status
+    },
+    end(body) {
+      this.body = body
+    },
+  }
+  route.handler({ method: 'POST' }, rejected)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(rejected.status, 405)
 })

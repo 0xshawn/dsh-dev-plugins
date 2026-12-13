@@ -215,7 +215,7 @@ provider 行：
   轮换列表，也要保留这条凭据，否则宿主在替换请求头之前就会失败。
 - 当前 key、冷却截止时间和顺序按 profile 保存在
   `$DSH_HOME/dsh-dev-plugins/` 下。只读状态路由是
-  `dsh-dev-plugins/key-rotation/status`。
+  `/dsh-dev-plugins/key-rotation/status`。
 
 功能默认关闭，只作用于 `keyRotationProvider` 指定的 provider。
 

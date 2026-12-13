@@ -365,7 +365,7 @@ replace the Authorization header per request without changing the provider row:
   the rotation list, or the stock route fails before the header rewrite runs.
 - The active key, cooldown deadlines, and order survive restarts in one state
   file per profile under `$DSH_HOME/dsh-dev-plugins/`. The read-only status
-  route is `dsh-dev-plugins/key-rotation/status`.
+  route is `/dsh-dev-plugins/key-rotation/status`.
 
 The feature is off by default and only applies to the provider named by
 `keyRotationProvider`.
