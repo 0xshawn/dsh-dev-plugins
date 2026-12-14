@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.2 — 2026-12-14
+
+Fix saving OpenDesign rotation keys from the settings page.
+
+- The client half now injects `remote.credentials` before using it. Without
+  that service dependency the settings page reached the save handler with
+  `ctx.remote.credentials` undefined and returned before writing anything, so
+  a pasted `OPEN_DESIGN_API_KEY_2` never reached the credential store.
+
 ## 0.16.1 — 2026-12-14
 
 Combine the OpenDesign key-rotation work with the draft box.
