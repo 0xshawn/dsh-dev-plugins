@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.16.1 — 2026-12-14
+
+Combine the OpenDesign key-rotation work with the draft box.
+
+- This release is the 0.16.0 key-rotation branch merged with 0.15.0–0.15.2
+  from `main`: the plain-text draft box, its simplified dialog, autosave, and
+  the removal of the old composition-end guard are all present.
+- Fix key-row removal deleting the provider's baseline
+  `OPEN_DESIGN_API_KEY` credential; only panel-generated `_N` refs are removed.
+
+## 0.16.0 — 2026-12-14
+
+Add sticky OpenDesign API-key rotation.
+
+- Keep an ordered list of credential references and replace the
+  `open-design` route's Authorization header with the active key, without
+  changing the provider row.
+- Rotate only on a quota-exhaustion signal (`QUOTA`/`ACCOUNT_QUOTA`, HTTP 402,
+  or quota/balance wording). Rate, concurrency, and RPM limits do not rotate,
+  so the provider-side prompt cache stays warm.
+- The active key is sticky and persisted per profile under
+  `$DSH_HOME/dsh-dev-plugins/`; exhausted keys cool for five hours by default
+  and never switch back while the current key still works.
+- New settings group supports N keys with add, remove, reorder, per-key
+  storage in the DSH credential store, and read-only active/cooldown status.
+- New config: `keyRotationEnabled` (off by default), `keyRotationProvider`,
+  `keyRotationCooldownHours`, and `keyRotationAccounts`.
+
 ## 0.15.2 — 2026-12-14
 
 Autosave the draft while typing.

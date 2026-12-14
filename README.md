@@ -101,6 +101,13 @@ Override the `dsh-dev-plugins` row in the profile patch (`$DSH_HOME/profiles/web
     draftBox: true
     # Enable the browser-control MCP tools (applies after dsh web restarts).
     browserControl: true
+    # Rotate the open-design route between ordered credential references when
+    # the active key reports an exhausted quota. Key values live in the
+    # credential store, never in this file.
+    keyRotationEnabled: false
+    keyRotationProvider: open-design
+    keyRotationCooldownHours: 5
+    keyRotationAccounts: []
 ```
 
 Settings → **Dev plugins** exposes the same switches with a form, so the values
@@ -318,8 +325,9 @@ Settings → **Dev plugins** is a form with one switch per bundle feature, all o
 by default: token sign-in page, browser notifications, token
 usage page, recent output speed, composer Enter rewrite, draft box, and browser
 control.
-It also has two Feishu text fields — webhook URL and signature secret — that
-enable the Host-side mirror described above. Writes go through the Host
+It also has an OpenDesign key-rotation group and two Feishu text fields —
+webhook URL and signature secret — that enable the Host-side mirror described
+above. Writes go through the Host
 configuration form, so they land in the profile patch as ordinary plugin config
 and survive restarts.
 
@@ -330,6 +338,37 @@ Switches that change the browser half (notifications, the statistics entry, the
 recent-speed reading, the composer rewrite, the draft box) need a page reload; the page shows a
 reload banner after a write. Browser control is a boot-time MCP child process, so its switch needs a
 `dsh web` restart.
+
+### OpenDesign key rotation
+
+The `open-design` provider row resolves one `apiKeyEnv`, so the stock route
+cannot express two subscriptions. This bundle can keep an ordered key list and
+replace the Authorization header per request without changing the provider row:
+
+- **Sticky, not random.** The active key is persisted and replaced only when
+  the provider reports an exhausted quota. A successful request never rotates,
+  so the provider-side prompt cache stays on one account until its quota runs
+  out.
+- **Quota only.** Rotation reacts to `QUOTA` / `ACCOUNT_QUOTA`, HTTP 402, or an
+  error body naming an exhausted quota or balance. A 429 that names a rate,
+  concurrency, or RPM limit is transient and does not rotate.
+- **Ordered fallback.** The next key is the next configured row that still has
+  a stored value and is not cooling down. Exhausted keys cool for
+  `keyRotationCooldownHours` (5 by default, matching the OpenDesign 5-hour
+  window). When no key is eligible, the original failure is returned.
+- **N keys.** Add, remove, and reorder rows in Settings → **Dev plugins** →
+  **OpenDesign key rotation**. Key values go to the DSH credential store under
+  `OPEN_DESIGN_API_KEY`, `OPEN_DESIGN_API_KEY_2`, and so on; the profile config
+  stores only those references.
+- **Baseline credential.** The provider row still resolves
+  `OPEN_DESIGN_API_KEY`; keep that credential set even if you remove it from
+  the rotation list, or the stock route fails before the header rewrite runs.
+- The active key, cooldown deadlines, and order survive restarts in one state
+  file per profile under `$DSH_HOME/dsh-dev-plugins/`. The read-only status
+  route is `/dsh-dev-plugins/key-rotation/status`.
+
+The feature is off by default and only applies to the provider named by
+`keyRotationProvider`.
 
 ### Composer: Enter inserts a line break
 

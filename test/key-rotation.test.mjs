@@ -1,0 +1,414 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+
+import {
+  installKeyRotation,
+  isQuotaFailure,
+  keyRotationStatePath,
+  nextAvailableAccount,
+  normalizeAccounts,
+  readKeyRotationState,
+  writeKeyRotationState,
+} from '../lib/key-rotation.js'
+
+const homes = []
+
+after(async () => {
+  await Promise.all(homes.map((home) => rm(home, { recursive: true, force: true })))
+})
+
+async function tempHome() {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-key-rotation-'))
+  homes.push(home)
+  return home
+}
+
+/** Minimal Cordis context with the event and service seams the installer uses. */
+function fakeContext(services = {}) {
+  const listeners = new Map()
+  return {
+    get: (name) => services[name],
+    on: (event, listener, options = {}) => {
+      const bucket = listeners.get(event) ?? []
+      if (options.prepend === true) bucket.unshift(listener)
+      else bucket.push(listener)
+      listeners.set(event, bucket)
+    },
+    inject: () => {},
+    logger: { warn: () => {}, info: () => {} },
+    listener: (event, index = 0) => listeners.get(event)?.[index],
+  }
+}
+
+function liveConfig(accounts, overrides = {}) {
+  const values = {
+    keyRotationEnabled: true,
+    keyRotationProvider: 'open-design',
+    keyRotationCooldownHours: 5,
+    ...overrides,
+  }
+  return {
+    ...Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { get: () => value }])),
+    keyRotationAccounts: { get: () => accounts },
+  }
+}
+
+test('quota detection separates exhaustion from rate and concurrency limits', () => {
+  assert.equal(isQuotaFailure({ code: 'QUOTA', message: 'quota exhausted' }), true)
+  assert.equal(isQuotaFailure({ code: 'ACCOUNT_QUOTA' }), true)
+  assert.equal(isQuotaFailure({ code: 'AUTH', status: 403, message: '403 insufficient balance' }), true)
+  assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: '429 usage limit reached' }), true)
+  assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: '5h limit exceeded' }), true)
+  assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: 'allowance exhausted' }), true)
+  assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: 'rate limit: insufficient balance' }), true)
+  assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: 'credit limit exceeded' }), true)
+  assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: 'quota depleted' }), true)
+  assert.equal(isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: '余额不足' }), true)
+  assert.equal(
+    isQuotaFailure({
+      code: 'RATE_LIMIT',
+      status: 429,
+      message: '429: {"code":"rate_limit_exceeded","message":"Request rate temporarily limited; retry later"}',
+    }),
+    false,
+  )
+  assert.equal(
+    isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: 'membership concurrency limit exceeded' }),
+    false,
+  )
+  assert.equal(
+    isQuotaFailure({ code: 'RATE_LIMIT', status: 429, message: 'rate limit: quota per minute exceeded' }),
+    false,
+  )
+  assert.equal(isQuotaFailure({ code: 'AUTH', status: 401, message: 'invalid api key' }), false)
+  assert.equal(isQuotaFailure(undefined), false)
+})
+
+test('account normalization drops malformed and duplicate references', () => {
+  assert.deepEqual(
+    normalizeAccounts([
+      { ref: 'OPEN_DESIGN_API_KEY', label: ' main ' },
+      { ref: 'OPEN_DESIGN_API_KEY', label: 'duplicate' },
+      { ref: 'bad-ref' },
+      { ref: 'OPEN_DESIGN_API_KEY_2' },
+      null,
+    ]),
+    [
+      { ref: 'OPEN_DESIGN_API_KEY', label: 'main' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ],
+  )
+})
+
+test('selection wraps in order and skips cooling or keyless accounts', () => {
+  const accounts = [
+    { ref: 'A', label: '' },
+    { ref: 'B', label: '' },
+    { ref: 'C', label: '' },
+  ]
+  assert.equal(nextAvailableAccount(accounts, 'A', {}, 1000, () => true)?.ref, 'B')
+  assert.equal(nextAvailableAccount(accounts, 'C', {}, 1000, () => true)?.ref, 'A')
+  assert.equal(nextAvailableAccount(accounts, 'A', { B: 2000 }, 1000, () => true)?.ref, 'C')
+  assert.equal(nextAvailableAccount(accounts, 'A', {}, 1000, (ref) => ref === 'C')?.ref, 'C')
+  assert.equal(nextAvailableAccount(accounts, 'A', { B: 2000, C: 2000 }, 1000, () => true), undefined)
+})
+
+test('state survives a write and tolerates a corrupt file', async () => {
+  const home = await tempHome()
+  assert.equal(keyRotationStatePath(home, 'web'), join(home, 'dsh-dev-plugins', 'web-key-rotation.json'))
+  assert.equal(keyRotationStatePath(home, '../evil'), join(home, 'dsh-dev-plugins', '___evil-key-rotation.json'))
+  const path = keyRotationStatePath(home)
+  assert.deepEqual(readKeyRotationState(path), { version: 1, activeRef: '', cooldowns: {} })
+  assert.equal(writeKeyRotationState(path, { activeRef: 'B', cooldowns: { A: 123 } }), true)
+  assert.deepEqual(readKeyRotationState(path), { version: 1, activeRef: 'B', cooldowns: { A: 123 } })
+  await rm(path)
+  assert.deepEqual(readKeyRotationState(path), { version: 1, activeRef: '', cooldowns: {} })
+})
+
+test('the installer injects the active key and rotates only on quota failure', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  const accounts = [
+    { ref: 'OPEN_DESIGN_API_KEY', label: 'main' },
+    { ref: 'OPEN_DESIGN_API_KEY_2', label: 'backup' },
+  ]
+  const ctx = fakeContext({
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+      describe: async () => ({ configured: true, masked: 'sk-…' }),
+    },
+  })
+  const controller = installKeyRotation(ctx, liveConfig(accounts), { statePath })
+  await controller.reload()
+
+  const headers = new Headers()
+  const request = ctx.listener('llm-pi-ai/request-headers')
+  request({ provider: 'open-design' }, headers, () => headers)
+  assert.equal(headers.get('authorization'), 'Bearer key-one')
+
+  const onError = ctx.listener('agent/request-error')
+  const stop = async () => ({ kind: 'stop' })
+  const action = await onError(
+    {
+      agent: {},
+      turn: 1,
+      step: 1,
+      provider: 'open-design',
+      failure: { code: 'QUOTA', message: 'quota exhausted' },
+    },
+    stop,
+  )
+  assert.deepEqual(action, { kind: 'retry' })
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY > Date.now())
+
+  const nextHeaders = new Headers()
+  request({ provider: 'open-design' }, nextHeaders, () => nextHeaders)
+  assert.equal(nextHeaders.get('authorization'), 'Bearer key-two')
+
+  const second = await onError(
+    {
+      agent: {},
+      turn: 1,
+      step: 1,
+      provider: 'open-design',
+      failure: { code: 'QUOTA', message: 'quota exhausted' },
+    },
+    stop,
+  )
+  assert.deepEqual(second, { kind: 'stop' })
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY_2 > Date.now())
+})
+
+test('a transient 429 leaves the active key untouched', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  const accounts = [
+    { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+    { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+  ]
+  const ctx = fakeContext({
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  })
+  const controller = installKeyRotation(ctx, liveConfig(accounts), { statePath })
+  await controller.reload()
+  const onError = ctx.listener('agent/request-error')
+  let called = false
+  const action = await onError(
+    {
+      agent: {},
+      turn: 1,
+      step: 1,
+      provider: 'open-design',
+      failure: { code: 'RATE_LIMIT', status: 429, message: 'rate_limit_exceeded' },
+    },
+    async () => {
+      called = true
+      return { kind: 'stop' }
+    },
+  )
+  assert.equal(called, true)
+  assert.deepEqual(action, { kind: 'stop' })
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
+})
+
+test('a stale concurrent failure does not cool the newly active key', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  const accounts = [
+    { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+    { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    { ref: 'OPEN_DESIGN_API_KEY_3', label: '' },
+  ]
+  const ctx = fakeContext({
+    credentials: {
+      resolve: async (ref) => ({ value: `key-${ref.endsWith('_3') ? '3' : ref.endsWith('_2') ? '2' : '1'}` }),
+    },
+  })
+  const controller = installKeyRotation(ctx, liveConfig(accounts), { statePath })
+  await controller.reload()
+  const headers = ctx.listener('llm-pi-ai/request-headers')
+  const requestA = new Headers()
+  headers({ provider: 'open-design', sessionId: 's1' }, requestA, () => requestA)
+  const requestB = new Headers()
+  headers({ provider: 'open-design', sessionId: 's2' }, requestB, () => requestB)
+  const onError = ctx.listener('agent/request-error')
+
+  const first = await onError(
+    {
+      agent: { session: { id: 's1' } },
+      turn: 1,
+      step: 1,
+      provider: 'open-design',
+      failure: { code: 'QUOTA', message: 'quota exhausted' },
+    },
+    async () => ({ kind: 'stop' }),
+  )
+  assert.deepEqual(first, { kind: 'retry' })
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
+
+  const second = await onError(
+    {
+      agent: { session: { id: 's2' } },
+      turn: 1,
+      step: 1,
+      provider: 'open-design',
+      failure: { code: 'QUOTA', message: 'quota exhausted' },
+    },
+    async () => ({ kind: 'stop' }),
+  )
+  assert.deepEqual(second, { kind: 'retry' })
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
+  assert.equal(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY_2, undefined)
+})
+
+test('rotation stays terminal when no configured key resolves', async () => {
+  const home = await tempHome()
+  const ctx = fakeContext({
+    credentials: {
+      resolve: async () => undefined,
+    },
+  })
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath: join(home, 'state.json') },
+  )
+  await controller.reload()
+  let nextCalls = 0
+  const action = await ctx.listener('agent/request-error')(
+    {
+      agent: {},
+      turn: 1,
+      step: 1,
+      provider: 'open-design',
+      failure: { code: 'QUOTA', message: 'quota exhausted' },
+    },
+    async () => {
+      nextCalls += 1
+      return { kind: 'stop' }
+    },
+  )
+  assert.deepEqual(action, { kind: 'stop' })
+  assert.equal(nextCalls, 1)
+})
+
+test('a transient credential failure keeps the last good key', async () => {
+  const home = await tempHome()
+  let fail = false
+  const credentials = {
+    resolve: async (ref) => {
+      if (fail && ref === 'OPEN_DESIGN_API_KEY') throw new Error('store unavailable')
+      return { value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }
+    },
+  }
+  const ctx = fakeContext({ credentials })
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath: join(home, 'state.json') },
+  )
+  await controller.reload()
+  fail = true
+  await controller.reload()
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
+  const headers = new Headers()
+  ctx.listener('llm-pi-ai/request-headers')({ provider: 'open-design' }, headers, () => headers)
+  assert.equal(headers.get('authorization'), 'Bearer key-one')
+})
+
+test('the status route reports the active key, masks, and cooldowns', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  let route
+  const credentials = {
+    resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    describe: async (ref) => ({ configured: true, masked: ref === 'OPEN_DESIGN_API_KEY' ? 'sk-…one' : 'sk-…two' }),
+  }
+  const ctx = fakeContext({
+    credentials,
+    webServer: {
+      register: (entry) => {
+        route = entry
+        return () => {}
+      },
+    },
+  })
+  ctx.inject = (names, callback) =>
+    callback({
+      credentials,
+      webServer: ctx.get('webServer'),
+      on: () => {},
+      effect: (fn) => fn(),
+    })
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath },
+  )
+  await controller.reload()
+  assert.equal(route.path, '/dsh-dev-plugins/key-rotation/status')
+  assert.equal(route.auth, 'required')
+
+  const onError = ctx.listener('agent/request-error')
+  await onError(
+    {
+      agent: {},
+      turn: 1,
+      step: 1,
+      provider: 'open-design',
+      failure: { code: 'QUOTA', message: 'quota exhausted' },
+    },
+    async () => ({ kind: 'stop' }),
+  )
+
+  const response = {
+    status: 0,
+    body: '',
+    writeHead(status) {
+      this.status = status
+    },
+    end(body) {
+      this.body = body
+    },
+  }
+  route.handler({}, response)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(response.status, 200)
+  const body = JSON.parse(response.body)
+  assert.equal(body.activeRef, 'OPEN_DESIGN_API_KEY_2')
+  assert.equal(body.accounts.length, 2)
+  assert.equal(body.accounts[0].configured, true)
+  assert.equal(body.accounts[0].masked, 'sk-…one')
+  assert.equal(body.accounts[0].active, false)
+  assert.ok(body.accounts[0].coolingUntil > Date.now())
+  assert.equal(body.accounts[1].active, true)
+
+  const rejected = {
+    status: 0,
+    body: '',
+    writeHead(status) {
+      this.status = status
+    },
+    end(body) {
+      this.body = body
+    },
+  }
+  route.handler({ method: 'POST' }, rejected)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(rejected.status, 405)
+})

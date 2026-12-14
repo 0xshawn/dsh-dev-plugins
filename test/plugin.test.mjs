@@ -20,10 +20,19 @@ import {
   writeFeatureState,
 } from '../lib/index.js'
 
-/** Read the seven settings-editable switches out of a resolved config. */
+/** Read the settings-editable switches out of a resolved config. */
 function featureFlags(config) {
   const flags = {}
-  for (const key of ['loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'draftBox', 'browserControl']) {
+  for (const key of [
+    'loginPage',
+    'notifications',
+    'statsPage',
+    'recentTps',
+    'composerNewline',
+    'draftBox',
+    'browserControl',
+    'keyRotationEnabled',
+  ]) {
     flags[key] = featureEnabled(config, key)
   }
   return flags
@@ -83,11 +92,19 @@ test('Config defaults keep the patch behaviour', () => {
     'composerNewline',
     'draftBox',
     'browserControl',
+    'keyRotationEnabled',
+    'keyRotationProvider',
+    'keyRotationCooldownHours',
+    'keyRotationAccounts',
   ]) {
     assert.equal(typeof defaults[key]?.get, 'function', `${key} must be volatile`)
   }
   assert.equal(defaults.feishuWebhook.get(), '')
   assert.equal(defaults.feishuSecret.get(), '')
+  assert.equal(defaults.keyRotationEnabled.get(), false)
+  assert.equal(defaults.keyRotationProvider.get(), 'open-design')
+  assert.equal(defaults.keyRotationCooldownHours.get(), 5)
+  assert.deepEqual(defaults.keyRotationAccounts.get(), [])
   assert.equal(Config({ feishuWebhook: 'https://example.test/hook' }).feishuWebhook.get(), 'https://example.test/hook')
   assert.equal(typeof defaults.launchToken, 'string', 'launchToken stays out of the settings form')
   assert.equal('loopback' in defaults, false, 'the loopback switch is gone')
@@ -102,6 +119,7 @@ test('Config defaults keep the patch behaviour', () => {
     composerNewline: true,
     draftBox: true,
     browserControl: true,
+    keyRotationEnabled: false,
   })
   assert.equal(Config({}).launchToken, '')
   assert.deepEqual(
@@ -115,6 +133,7 @@ test('Config defaults keep the patch behaviour', () => {
         composerNewline: false,
         draftBox: false,
         browserControl: false,
+        keyRotationEnabled: true,
       }),
     ),
     {
@@ -125,6 +144,7 @@ test('Config defaults keep the patch behaviour', () => {
       composerNewline: false,
       draftBox: false,
       browserControl: false,
+      keyRotationEnabled: true,
     },
   )
   assert.equal(
@@ -141,6 +161,7 @@ test('Config defaults keep the patch behaviour', () => {
     composerNewline: true,
     draftBox: true,
     browserControl: true,
+    keyRotationEnabled: false,
   })
   assert.throws(() => Config({ loginPage: 'yes' }), /expected boolean/u)
 })
@@ -205,7 +226,8 @@ test('apply persists the browser-control switch for the bridge to read at boot',
   assert.deepEqual(JSON.parse(await readFile(join(home, 'dsh-dev-plugins', 'features.json'), 'utf8')), {
     browserControl: false,
   })
-  assert.equal(ctx.listenerCount('loader/volatile-update'), 1)
+  // The feature-state sync and the key-rotation reload both watch live config.
+  assert.equal(ctx.listenerCount('loader/volatile-update'), 2)
 })
 
 test('a volatile settings edit refreshes the derived feature state and page globals', async (t) => {

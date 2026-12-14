@@ -1355,10 +1355,19 @@ test('the settings section exposes one switch per bundle feature', async () => {
   }
   const page = components[0]({ t: (key) => key })
   const switches = flatten(page).filter((node) => node.type === 'button' && node.props.role === 'switch')
-  assert.equal(switches.length, 7)
+  assert.equal(switches.length, 8)
   assert.deepEqual(
     switches.map((node) => node.props['aria-label']),
-    ['loginPage', 'notifications', 'statsPage', 'recentTps', 'composerNewline', 'draftBox', 'browserControl'],
+    [
+      'loginPage',
+      'notifications',
+      'statsPage',
+      'recentTps',
+      'composerNewline',
+      'draftBox',
+      'browserControl',
+      'keyRotationEnabled',
+    ],
   )
   assert.equal(switches[0].props['aria-checked'], 'true')
   switches[0].props.onClick()
@@ -1366,17 +1375,168 @@ test('the settings section exposes one switch per bundle feature', async () => {
   assert.deepEqual(calls, [['loginPage', false]])
 
   const inputs = flatten(page).filter((node) => node.type === 'input')
-  assert.equal(inputs.length, 2)
-  assert.deepEqual(inputs.map((node) => node.props.type), ['text', 'password'])
-  assert.deepEqual(inputs.map((node) => node.props.value), ['', ''])
+  assert.equal(inputs.length, 3)
+  assert.deepEqual(inputs.map((node) => node.props.type), ['text', 'password', 'number'])
+  assert.deepEqual(inputs.map((node) => node.props.value), ['', '', '5'])
   const saveButtons = flatten(page).filter((node) => node.type === 'button' && node.props.className === 'dsh-settings-save')
-  assert.equal(saveButtons.length, 2)
-  assert.equal(saveButtons.every((node) => node.props.disabled), true)
+  assert.equal(saveButtons.length, 3)
+  assert.equal(saveButtons.slice(0, 2).every((node) => node.props.disabled), true)
 
   snapshot = { ...snapshot, writable: false }
   const readOnlyPage = components[0]({ t: (key) => key })
   const readOnlySwitches = flatten(readOnlyPage).filter((node) => node.type === 'button' && node.props.role === 'switch')
   assert.equal(readOnlySwitches.every((node) => node.props.disabled), true)
+})
+
+test('the key rotation list stores keys and account order', async () => {
+  const calls = []
+  const hookSlots = []
+  let hookIndex = 0
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => {
+      const index = hookIndex
+      hookIndex += 1
+      if (!(index in hookSlots)) hookSlots[index] = typeof initial === 'function' ? initial() : initial
+      return [
+        hookSlots[index],
+        (value) => {
+          hookSlots[index] = typeof value === 'function' ? value(hookSlots[index]) : value
+        },
+      ]
+    },
+    useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
+    useEffect: () => {},
+  }
+  const client = await loadClientBundle({ react })
+  const components = []
+  const accounts = [
+    { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+    { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+  ]
+  const snapshot = {
+    status: 'ready',
+    writable: true,
+    value: {
+      keyRotationEnabled: true,
+      keyRotationProvider: 'open-design',
+      keyRotationCooldownHours: 4,
+      keyRotationAccounts: accounts,
+    },
+  }
+  const form = {
+    subscribe: () => () => {},
+    getSnapshot: () => snapshot,
+    set: async (field, value) => {
+      calls.push([field, value])
+      return true
+    },
+  }
+  const ctx = {
+    remote: {
+      credentials: {
+        set: async (ref, value) => {
+          calls.push(['credential', ref, value])
+          return { ok: true }
+        },
+        unset: async (ref) => {
+          calls.push(['unset', ref])
+          return { ok: true }
+        },
+      },
+    },
+    configForms: {
+      get: () => form,
+      whileServed: (namespaces, register) => register(),
+    },
+    slots: {
+      inject: (seat, callback) => callback(),
+      register: (registration, component) => {
+        components.push(component)
+        return () => {}
+      },
+    },
+    locale: { register: () => () => {}, bind: () => (key) => key },
+    effect: (callback) => callback(),
+  }
+  assert.equal(client.__test.installSettingsPanelWith(ctx), true)
+  const flatten = (node, out = []) => {
+    if (Array.isArray(node)) {
+      for (const child of node) flatten(child, out)
+      return out
+    }
+    if (node === null || node === undefined || typeof node !== 'object') return out
+    out.push(node)
+    for (const child of node.children ?? []) flatten(child, out)
+    return out
+  }
+  const render = () => {
+    hookIndex = 0
+    return components[0]({ t: (key) => key })
+  }
+
+  let page = render()
+  const rows = flatten(page).filter((node) => node.type === 'div' && node.props.className === 'dsh-settings-row')
+  const refs = flatten(page)
+    .filter((node) => node.type === 'code' && node.props.className === 'dsh-key-rotation-ref')
+    .map((node) => node.children[0])
+  assert.deepEqual(refs, ['OPEN_DESIGN_API_KEY', 'OPEN_DESIGN_API_KEY_2'])
+
+  const firstRow = rows.find((row) =>
+    flatten(row).some((node) => node.type === 'code' && node.children[0] === 'OPEN_DESIGN_API_KEY'),
+  )
+  const keyInput = flatten(firstRow).find((node) => node.type === 'input')
+  keyInput.props.onChange({ target: { value: 'sk-test' } })
+  page = render()
+  const firstRowAfter = flatten(page).find(
+    (row) =>
+      row.type === 'div' &&
+      row.props.className === 'dsh-settings-row' &&
+      flatten(row).some((node) => node.type === 'code' && node.children[0] === 'OPEN_DESIGN_API_KEY'),
+  )
+  const saveKey = flatten(firstRowAfter).find(
+    (node) => node.type === 'button' && node.props.className === 'dsh-settings-save' && node.children[0] === 'save',
+  )
+  saveKey.props.onClick()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(calls, [['credential', 'OPEN_DESIGN_API_KEY', 'sk-test']])
+
+  page = render()
+  const add = flatten(page).find(
+    (node) => node.type === 'button' && node.children[0] === 'keyRotationAdd',
+  )
+  add.props.onClick()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(calls.at(-1), [
+    'keyRotationAccounts',
+    [
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_3', label: '' },
+    ],
+  ])
+
+  page = render()
+  const down = flatten(page).find(
+    (node) => node.type === 'button' && node.props['aria-label'] === 'down' && node.props.disabled === false,
+  )
+  down.props.onClick()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(calls.at(-1), [
+    'keyRotationAccounts',
+    [
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+    ],
+  ])
+
+})
+
+test('the rotation panel only deletes credentials it generated', async () => {
+  const client = await loadClientBundle()
+  assert.equal(client.__test.generatedKeyRef('OPEN_DESIGN_API_KEY'), false)
+  assert.equal(client.__test.generatedKeyRef('OPEN_DESIGN_API_KEY_2'), true)
+  assert.equal(client.__test.generatedKeyRef('CUSTOM_OPEN_DESIGN_API_KEY'), false)
 })
 
 test('the Feishu fields save through the config form', async () => {
