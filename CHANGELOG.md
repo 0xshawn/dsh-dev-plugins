@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.1 — 2026-12-14
+
+Combine the OpenDesign key-rotation work with the draft box.
+
+- This release is the 0.16.0 key-rotation branch merged with 0.15.0–0.15.2
+  from `main`: the plain-text draft box, its simplified dialog, autosave, and
+  the removal of the old composition-end guard are all present.
+- No additional behaviour changes beyond the merge.
+
 ## 0.16.0 — 2026-12-14
 
 Add sticky OpenDesign API-key rotation.
@@ -17,6 +26,18 @@ Add sticky OpenDesign API-key rotation.
   storage in the DSH credential store, and read-only active/cooldown status.
 - New config: `keyRotationEnabled` (off by default), `keyRotationProvider`,
   `keyRotationCooldownHours`, and `keyRotationAccounts`.
+
+## 0.15.2 — 2026-12-14
+
+Autosave the draft while typing.
+
+- Every edit is persisted to `localStorage` 300 ms after the last input, and a
+  `pagehide` handler flushes a pending write before reload or navigation.
+  **Save draft** remains as an immediate manual flush, and closing or inserting
+  flushes any pending write first. A process crash inside the 300 ms debounce
+  can still lose the last edit.
+- The status line shows `Saving…` / `正在保存…` during the debounce and the save
+  time after the write.
 
 ## 0.15.1 — 2026-12-14
 
