@@ -1439,7 +1439,10 @@ test('the key rotation list stores keys and account order', async () => {
           calls.push(['credential', ref, value])
           return { ok: true }
         },
-        unset: async () => ({ ok: true }),
+        unset: async (ref) => {
+          calls.push(['unset', ref])
+          return { ok: true }
+        },
       },
     },
     configForms: {
@@ -1526,6 +1529,14 @@ test('the key rotation list stores keys and account order', async () => {
       { ref: 'OPEN_DESIGN_API_KEY', label: '' },
     ],
   ])
+
+})
+
+test('the rotation panel only deletes credentials it generated', async () => {
+  const client = await loadClientBundle()
+  assert.equal(client.__test.generatedKeyRef('OPEN_DESIGN_API_KEY'), false)
+  assert.equal(client.__test.generatedKeyRef('OPEN_DESIGN_API_KEY_2'), true)
+  assert.equal(client.__test.generatedKeyRef('CUSTOM_OPEN_DESIGN_API_KEY'), false)
 })
 
 test('the Feishu fields save through the config form', async () => {

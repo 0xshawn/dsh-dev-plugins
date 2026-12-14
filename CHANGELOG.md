@@ -7,7 +7,8 @@ Combine the OpenDesign key-rotation work with the draft box.
 - This release is the 0.16.0 key-rotation branch merged with 0.15.0–0.15.2
   from `main`: the plain-text draft box, its simplified dialog, autosave, and
   the removal of the old composition-end guard are all present.
-- No additional behaviour changes beyond the merge.
+- Fix key-row removal deleting the provider's baseline
+  `OPEN_DESIGN_API_KEY` credential; only panel-generated `_N` refs are removed.
 
 ## 0.16.0 — 2026-12-14
 
