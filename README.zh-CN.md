@@ -174,7 +174,7 @@ bundle 还带一个手写、无需构建的浏览器客户端：监听 Session �
 
 数据来自宿主持久化的会话日志，通过 `ctx.sessionQuery` 读取且不会激活任何 Agent。插件重放与上游 `tokenUsage` 投影相同的 provider usage 样本：每个 Turn/step 一次结算，重试的 step 按替换后的 attempt 计入；fork 继承的事件前缀会被跳过，避免子会话重复计算父会话用量。子代理会话计入统计，并沿父会话链归到对应工作区；未登记工作区的会话按目录单列，没有目录的会话归入“其他会话”。
 
-首次打开会扫描全部历史，可能需要几秒；之后的请求复用按会话的折叠缓存，由实时 `session/event` 标脏增量更新。页面上的 **刷新** 按钮会强制全量重扫。用量归属于结算事件所在的本地日期，因此跨午夜的 Turn 计入结算当天。设置 `statsPage: false` 会隐藏侧边栏页面，并让数据路由返回 `404`。
+首次打开或升级后的第一次查询会扫描全部历史，可能需要几秒，并把按会话的折叠结果持久化到 `$DSH_HOME/dsh-dev-plugins/stats-cache.json`。之后的请求直接复用缓存；运行中的新增事件由 `session/event` 监听器直接折叠进缓存，不再重读整段日志。宿主重启后以及每次查询都会用会话持久化服务的 revision 与后端提供的稳定元数据（字节大小或事件数）校验缓存行，只重读发生变化或不在缓存中的会话；仍存活于内存的会话优先读取实时日志，避免未落盘事件被旧缓存漏掉。页面上的 **刷新** 按钮会强制全量重扫。用量归属于结算事件所在的本地日期，因此跨午夜的 Turn 计入结算当天。设置 `statsPage: false` 会隐藏侧边栏页面，并让数据路由返回 `404`。
 
 页面读取 `GET /dsh-dev-plugins/stats/data?from=<毫秒>&to=<毫秒>&tz=<IANA>`（`from`/`to` 可选，`refresh=1` 强制重扫）。该路由只读，准入使用路由的 `auth: 'required'`，与 `/api` 共用 Host/Origin 围栏和凭据提供者；只返回 token 总量、工作区 id/标题/路径、日期键和扫描元数据，不返回消息内容。
 
@@ -295,7 +295,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 
 
 4. **通知 —— 客户端插件加 worker 路由。** `package.json` 声明 `dsh.client`（`platform: web`）并导出 `./client`；`dsh-client-modules` 把浏览器 bundle 发给页面。客户端通过 `sessions` 与 `uiSession` 服务订阅 `ctx.uiSession.sessionStatus`；`ctx.remote.$on('api-session/error')` 为下一次空闲转变提供失败详情。宿主注入 `config.notifications` 对应的 `__DSH_DEV_PLUGINS_NOTIFY__` 开关，并在精确路由 `/dsh-dev-plugins/sw.js` 上提供通知 worker（`auth: 'anonymous'`，静态脚本，`service-worker-allowed: /`）。客户端注册该 worker 并用 `registration.showNotification` 发通知；worker 的 `notificationclick` 聚焦已有标签页并回传会话 id，`message` 处理器维护每个标签页当前会话表。worker 不可用时回退到页面通知。
-5. **Token 统计 —— 宿主路由加客户端页面。** 每个会话日志被折叠成 provider usage 结算记录（`assistant/message`/`assistant/attempt` 的 usage 样本，处理替换与重试），并按会话 id 缓存。`session/event` 监听器把会话标脏，下次请求只重读变化部分。宿主在 `ctx.webServer` 上以 `auth: 'required'` 注册精确路由 `/dsh-dev-plugins/stats/data`，准入沿用上游的 Host/Origin 校验与凭据提供者。浏览器半边注册 `main` 面板与 `sidebar.panellist` 入口；宿主根据 `config.statsPage` 注入 `__DSH_DEV_PLUGINS_STATS__` 开关。
+5. **Token 统计 —— 宿主路由加客户端页面。** 每个会话日志被折叠成 provider usage 结算记录（`assistant/message`/`assistant/attempt` 的 usage 样本，处理替换与重试），并按会话 id 缓存。连续的实时 `session/event` 直接折叠进内存状态，不再标脏重读整段日志；冷会话结果以原子写持久化到 `$DSH_HOME/dsh-dev-plugins/stats-cache.json`，每次查询由可选的 `ctx.sessionPersistence` 按 revision 与稳定元数据（字节大小或事件数）校验。列出会话时若 `ctx.sessions` 与 `ctx.sessionPersistence` 可用，则直接合并实时与持久化记录。宿主在 `ctx.webServer` 上以 `auth: 'required'` 注册精确路由 `/dsh-dev-plugins/stats/data`，准入沿用上游的 Host/Origin 校验与凭据提供者。浏览器半边注册 `main` 面板与 `sidebar.panellist` 入口；宿主根据 `config.statsPage` 注入 `__DSH_DEV_PLUGINS_STATS__` 开关。
 6. **飞书同步 —— 宿主监听器。** `installFeishuNotifier` 订阅 `agent/status`、`agent/error`、`session/event`（`approval/asked` / `approval/decided` 审计对）和 `user-questions/request` waterfall。空闲转变先等 3 秒结算；批准、提问与计划确认等 1.5 秒，期间收到决定或回答就不发。webhook 地址和密钥在每次发送时通过 `.get()` 实时读取，因此设置页改完立即生效；地址为空时不做任何发送。请求由宿主用 Node HMAC-SHA256 签名并通过宿主自己的 `fetch` 发出，通知客户端看不到这两个值；设置页本身会读取它们以便编辑。
 
 7. **浏览器控制 —— MCP bridge 加扩展。** bundle patch 插入一行 `@deepseek-ai/dsh-mcp-client`（`mcp-browser`，`serverName: browser`），stdio 命令是当前 Node 解释器，参数是按 `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/dsh-dev-plugins/` 解析出的 `bridge/index.js`。bridge 提供 MCP 工具和本机 WebSocket 中继；MV3 扩展连中继、持有 `chrome.debugger`、转发 CDP 命令与事件。工具调用及其触碰的页面内容都不离开本机。
@@ -307,7 +307,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - **纯 HTTP 会泄露令牌。** 在代理侧或通过 `--tls-cert/--tls-key` 终结 TLS；Cookie 的 `Secure` 行为见上游文档。
 - **通知会在系统通知/锁屏上显示会话标题。** 权限按浏览器来源授予；对共享屏幕或锁屏环境敏感时可用 `notifications: false` 关闭。
 - **登录表单不做限流。** 它只是把同一个高熵启动令牌的输入入口暴露出来；对公网端点仍建议在代理层做限流。Host/Origin 围栏拒绝的权威只会看到上游的拒绝（无效令牌为纯文本 `401`，受保护路由为 `403`），永远看不到表单或进程令牌跳转。
-- **统计路由会暴露用量元数据。** 它与 `/api` 使用同一套启动令牌 Cookie 和受信任权威围栏；返回内容只有按工作区/按天的 token 总量和工作区路径，不含提示词、回复或工具参数。持有 owner 凭据的人本来就能看到完整界面；`statsPage: false` 会让始终注册的路由对已认证请求返回 `404`。
+- **统计路由会暴露用量元数据。** 它与 `/api` 使用同一套启动令牌 Cookie 和受信任权威围栏；返回内容只有按工作区/按天的 token 总量和工作区路径，不含提示词、回复或工具参数。持有 owner 凭据的人本来就能看到完整界面；`statsPage: false` 会让始终注册的路由对已认证请求返回 `404`。本地缓存 `$DSH_HOME/dsh-dev-plugins/stats-cache.json` 使用 `0600` 权限，只保存会话 id、持久化元数据、工作区路径指纹以及 token 计数与结算时间，不含消息内容。
 - **飞书配置就是凭据。** webhook 地址内嵌机器人 hook token，签名密钥授权向该群发消息。两者都以明文保存在 profile patch 中，持有 owner 凭据的人（设置页）也能读到，`dsh --dump-config` 也会原样打印；请保护 profile 文件，并只给机器人发消息到目标群的权限。`feishuWebhook: ''` 会立即停止投递。
 - **不要新增会拦截内联脚本的 CSP。** dsh 自身的启动全局变量要求内联脚本权限；代理注入的不含 `'unsafe-inline'`（或未用 nonce 覆盖）的 CSP 会静默拦截它们，而页面仍能加载。
 
@@ -331,7 +331,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - 登录表单与令牌别名依赖 `connection.admit` 与 `webserver/request` waterfall。任一缺失时中间件交回上游 `401`，插件其余功能继续工作。
 - 飞书投递依赖 `agent/status`、`agent/error`、`session/event` 的批准审计事件对，以及 `user-questions/request` waterfall。若未来 dsh 移除其中一项，对应事件类型会静默失效，浏览器半边继续工作。宿主必须能通过 HTTPS 访问 webhook（测试可用回环 HTTP）；消息不重试，设置以明文保存在 profile patch。
 - 浏览器通知在 `ctx.inject` 中解析 0.3 的嵌套服务 `uiSession.sessionStatus`；它缺失时只关闭通知，统计面板、TPS 胶囊、设置分区与输入框改写继续工作。通知订阅仍需要 `ctx.sessions`。通知要求页面保持打开，没有 push 订阅。点击由客户端注册的 service worker 处理：宿主路由 `/dsh-dev-plugins/sw.js` 不可达或来源不是安全上下文时，回退到页面通知与浏览器自身激活；worker 的标签表保存在内存里，Chrome 回收空闲 worker 后的第一次点击只能退回到聚焦标签页或第一个 dsh 标签页，下一次 view 上报后恢复映射。客户端会话列表会把原始 `parentSessionId` 字段投影到行上的 `parentId`；两种形状都会抑制带父链接的行，因此子会话行不会再发通知。
-- Token 统计依赖 `ctx.sessionQuery`（`listSessions` 与 `readSession`）、`ctx.workspaceRegistry`（可选；缺失时回退为按目录分组）以及 `ctx.webServer.register`。会话查询服务缺失时，数据路由返回 `503`，页面显示加载错误。
+- Token 统计依赖 `ctx.sessionQuery`（`listSessions` 与 `readSession`）、`ctx.workspaceRegistry`（可选；缺失时回退为按目录分组）、`ctx.sessionPersistence`（可选；与 `ctx.sessions` 一起可用时直接列出实时与持久化会话，并校验持久化缓存）、`ctx.sessions`（可选；缺失时回退到 `ctx.sessionQuery.listSessions`）以及 `ctx.webServer.register`。会话查询服务缺失时，数据路由返回 `503`，页面显示加载错误；缺少 `ctx.sessionPersistence` 时缓存只在进程内有效，重启后重新扫描。
 - 别名令牌在启动时从入口 URL 捕获一次。宿主插件热重载会沿用捕获值；`dsh web` 重启会生成新的进程令牌，因此重启会打印新 URL，别名随之跳转。
 
 ## 开发
