@@ -279,8 +279,8 @@ and may take a few seconds, then persists the per-Session folds to
 contiguous live `session/event` events fold directly into the cached state
 instead of rereading the whole log. After a Host restart, and on every request,
 persisted rows are validated against the session persistence service's
-revision plus a stable metric (byte size or event count), so only changed or
-missing Sessions are reread. Sessions still live in memory always read the
+backend-provided stable metric (byte size or event count) plus the lifecycle
+fingerprint, so only changed or missing Sessions are reread. Sessions still live in memory always read the
 live log, so unflushed events are not hidden by an old cache row. The page's
 **Refresh** button forces a full rescan. Usage is attributed to the local day
 of the event that settled the billed sample, so a Turn crossing midnight stays
@@ -533,8 +533,8 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
    Contiguous live `session/event` events fold directly into the in-memory
    state instead of marking the whole Session dirty; cold Session folds are
    written atomically to `$DSH_HOME/dsh-dev-plugins/stats-cache.json` and
-   validated on every request by the optional `ctx.sessionPersistence` revision
-   plus a stable metric (byte size or event count). When `ctx.sessions` and
+   validated on every request by the optional `ctx.sessionPersistence` stable
+   metric (byte size or event count) plus the lifecycle fingerprint. When `ctx.sessions` and
    `ctx.sessionPersistence` are both available, the listing merges live and
    persisted records directly. The Host registers the exact route
    `/dsh-dev-plugins/stats/data` on `ctx.webServer` with `auth: 'required'`, so
@@ -562,7 +562,7 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 - **Trusted hosts are not authentication.** They only admit the authority to the Host/Origin fence; the signed session cookie still gates every RPC. Never expose the listener port to an untrusted network without TLS and a proxy you control.
 - **Plain HTTP leaks the token.** Terminate TLS at the proxy or with `--tls-cert/--tls-key`; the upstream guide covers cookie `Secure` behaviour.
 - **The login form does not rate-limit.** It only reveals an input for the same high-entropy launch token the printed URL carries; a proxy-level rate limit is still the right control for exposed endpoints. The form never renders for an authority the Host/Origin fence rejects.
-- **The statistics route exposes usage metadata.** It is authenticated with the same launch-token cookie and trusted-authority fence as `/api`, and it returns only per-workspace and per-day token totals plus workspace paths — never prompts, responses, or tool arguments. Anyone with the owner credential already has the full UI; `statsPage: false` makes the always-registered route answer `404` to authenticated callers. The local `$DSH_HOME/dsh-dev-plugins/stats-cache.json` file is created with `0600` permissions and stores only Session ids, persistence metadata, workspace path fingerprints, and token counts with settlement times, never message content.
+- **The statistics route exposes usage metadata.** It is authenticated with the same launch-token cookie and trusted-authority fence as `/api`, and it returns only per-workspace and per-day token totals plus workspace paths — never prompts, responses, or tool arguments. Anyone with the owner credential already has the full UI; `statsPage: false` makes the always-registered route answer `404` to authenticated callers. The local `$DSH_HOME/dsh-dev-plugins/stats-cache.json` file is created with `0600` permissions and stores only Session ids, stable metadata, workspace path fingerprints, and token counts with settlement times, never message content.
 - **Feishu settings are credentials.** The webhook URL embeds the bot's hook token and the signature secret authorizes posts to that group. Both live in the profile patch and are readable by anyone holding the owner credential (the settings page shows them, and `dsh --dump-config` prints them verbatim), so protect the profile file and give the bot no privilege beyond posting to the target group. `feishuWebhook: ''` stops delivery immediately.
 - **Do not add a CSP that blocks inline scripts.** dsh's own boot globals require inline script permission; a proxy-injected CSP without `'unsafe-inline'` (or a nonce covering it) blocks them while the page still loads.
 

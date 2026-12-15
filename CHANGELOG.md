@@ -10,9 +10,11 @@ Make token statistics incremental and persistent across Host restarts.
   to a full reread.
 - Cold Session folds are persisted atomically to
   `$DSH_HOME/dsh-dev-plugins/stats-cache.json`. A restart validates the stored
-  rows against the session persistence service's revision plus a stable metric
-  (byte size or event count) and only rereads Sessions whose log changed or
-  that are absent from the cache. The validation also runs on every later
+  rows against the session persistence service's stable metric (byte size or
+  event count) plus the Session lifecycle fingerprint and only rereads
+  Sessions whose log changed or that are absent from the cache. The opaque
+  persistence revision is not persisted because dsh documents it as comparable
+  only within one service instance. The validation also runs on every later
   request, and live Sessions always read the live log so unflushed events are
   not hidden by an old row.
 - When `ctx.sessions` and `ctx.sessionPersistence` are available, the Session

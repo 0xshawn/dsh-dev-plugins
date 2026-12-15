@@ -345,21 +345,22 @@ test('the collector persists cold sessions and validates their metadata on resta
 
     const first = createContext({
       a: { revision: 'r1', sizeBytes: 10 },
-      b: { revision: 'r2', sizeBytes: 20 },
+      b: { revision: 'r2', eventCount: 1 },
     })
     const firstCollector = createStatsCollector(first.ctx, { cachePath })
     const firstStats = await firstCollector.collect({ timeZone: 'UTC', now })
     assert.deepEqual([...first.reads].sort(), ['a', 'b'])
     const saved = JSON.parse(await readFile(cachePath, 'utf8'))
     assert.equal(saved.version, 1)
-    assert.equal(saved.sessions.a.revision, 'r1')
+    assert.equal(saved.sessions.a.revision, undefined)
     assert.equal(saved.sessions.a.sizeBytes, 10)
     assert.equal(saved.sessions.a.fingerprint, '1|/code/alpha|0')
-    assert.equal(saved.sessions.b.revision, 'r2')
+    assert.equal(saved.sessions.b.eventCount, 1)
+    assert.equal(saved.sessions.b.fingerprint, '2|/code/beta|0')
 
     const restart = createContext({
       a: { revision: 'r1', sizeBytes: 10 },
-      b: { revision: 'r2', sizeBytes: 20 },
+      b: { revision: 'r2', eventCount: 1 },
     })
     const restartCollector = createStatsCollector(restart.ctx, { cachePath })
     const restartStats = await restartCollector.collect({ timeZone: 'UTC', now })
@@ -368,7 +369,7 @@ test('the collector persists cold sessions and validates their metadata on resta
 
     const changedMeta = {
       a: { revision: 'r1', sizeBytes: 11 },
-      b: { revision: 'r2', sizeBytes: 20 },
+      b: { revision: 'r2', eventCount: 1 },
     }
     const changed = createContext(changedMeta)
     const changedCollector = createStatsCollector(changed.ctx, { cachePath })
@@ -376,9 +377,12 @@ test('the collector persists cold sessions and validates their metadata on resta
     assert.deepEqual(changed.reads, ['a'])
     changedMeta.a = { revision: 'r1-second', sizeBytes: 11 }
     await changedCollector.collect({ timeZone: 'UTC', now })
-    assert.deepEqual(changed.reads, ['a', 'a'])
+    assert.deepEqual(changed.reads, ['a'])
+    changedMeta.b = { revision: 'r2', eventCount: 2 }
+    await changedCollector.collect({ timeZone: 'UTC', now })
+    assert.deepEqual(changed.reads, ['a', 'b'])
     await changedCollector.collect({ timeZone: 'UTC', now, refresh: true })
-    assert.deepEqual([...changed.reads].sort(), ['a', 'a', 'a', 'b'])
+    assert.deepEqual([...changed.reads].sort(), ['a', 'a', 'b', 'b'])
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
@@ -488,7 +492,8 @@ test('an invalid persisted cache is ignored and rebuilt', async () => {
     assert.deepEqual(reads, ['a'])
     assert.equal(stats.totals.totalTokens, 11)
     const saved = JSON.parse(await readFile(cachePath, 'utf8'))
-    assert.equal(saved.sessions.a.revision, 'r1')
+    assert.equal(saved.sessions.a.revision, undefined)
+    assert.equal(saved.sessions.a.sizeBytes, 12)
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
