@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 
 import {
@@ -229,6 +232,271 @@ test('the collector caches whole-log folds and recomputes dirty sessions', async
   assert.deepEqual(reads.slice(2), ['a'])
   await collector.collect({ timeZone: 'UTC', refresh: true })
   assert.equal(reads.length, 5)
+})
+
+test('the collector applies contiguous live events without rereading the log', async () => {
+  const reads = []
+  const now = Date.parse('2026-12-01T00:00:00Z')
+  const record = {
+    header: { id: 'a', createdAt: 1, cwd: '/code/alpha', isSeeded: false },
+    live: true,
+    persisted: true,
+  }
+  const ctx = fakeContext({
+    sessionQuery: {
+      listSessions: async () => [record],
+      readSession: async (id) => {
+        reads.push(id)
+        return {
+          session: record.header,
+          inheritedEventCount: 0,
+          events: [message(0, now, 1, 1, { inputTokens: 10, outputTokens: 1 })],
+        }
+      },
+    },
+  })
+  const collector = createStatsCollector(ctx)
+  const first = await collector.collect({ timeZone: 'UTC', now })
+  assert.equal(first.totals.totalTokens, 11)
+  ctx.emit('session/event', { id: 'a' }, message(1, now + 1000, 1, 2, { inputTokens: 5, outputTokens: 2 }))
+  const second = await collector.collect({ timeZone: 'UTC', now: now + 2000 })
+  assert.equal(reads.length, 1)
+  assert.equal(second.totals.totalTokens, 18)
+  ctx.emit('session/event', { id: 'a' }, message(3, now + 3000, 2, 1, { inputTokens: 5, outputTokens: 2 }))
+  await collector.collect({ timeZone: 'UTC', now: now + 4000 })
+  assert.equal(reads.length, 2)
+})
+
+test('a live event during an in-flight read forces a reread', async () => {
+  const reads = []
+  const now = Date.parse('2026-12-01T00:00:00Z')
+  const record = {
+    header: { id: 'a', createdAt: 1, cwd: '/code/alpha', isSeeded: false },
+    live: true,
+    persisted: true,
+  }
+  let events = [message(0, now, 1, 1, { inputTokens: 10, outputTokens: 1 })]
+  let startReading
+  let releaseRead
+  const started = new Promise((resolve) => {
+    startReading = resolve
+  })
+  const gate = new Promise((resolve) => {
+    releaseRead = resolve
+  })
+  const ctx = fakeContext({
+    sessionQuery: {
+      listSessions: async () => [record],
+      readSession: async (id) => {
+        reads.push(id)
+        startReading()
+        if (reads.length === 1) await gate
+        return { session: record.header, inheritedEventCount: 0, events }
+      },
+    },
+  })
+  const collector = createStatsCollector(ctx)
+  const first = collector.collect({ timeZone: 'UTC', now })
+  await started
+  const next = message(1, now + 1000, 1, 2, { inputTokens: 5, outputTokens: 2 })
+  events = [...events, next]
+  ctx.emit('session/event', { id: 'a' }, next)
+  releaseRead()
+  await first
+  const stats = await collector.collect({ timeZone: 'UTC', now: now + 2000 })
+  assert.deepEqual(reads, ['a', 'a'])
+  assert.equal(stats.totals.totalTokens, 18)
+})
+
+test('the collector persists cold sessions and validates their metadata on restart', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-stats-cache-'))
+  try {
+    const cachePath = join(directory, 'stats-cache.json')
+    const now = Date.parse('2026-12-01T00:00:00Z')
+    const records = [
+      { header: { id: 'a', createdAt: 1, cwd: '/code/alpha', isSeeded: false }, live: false, persisted: true },
+      { header: { id: 'b', createdAt: 2, cwd: '/code/beta', isSeeded: false }, live: false, persisted: true },
+    ]
+    const createContext = (metadata) => {
+      const reads = []
+      const ctx = fakeContext({
+        sessionQuery: {
+          listSessions: async () => records,
+          readSession: async (id) => {
+            reads.push(id)
+            const record = records.find((item) => item.header.id === id)
+            return {
+              session: record.header,
+              inheritedEventCount: 0,
+              events: [message(0, now, 1, 1, { inputTokens: id === 'a' ? 10 : 4, outputTokens: 1 })],
+            }
+          },
+        },
+        sessionPersistence: {
+          list: async () =>
+            records.map((record) => ({
+              header: record.header,
+              ...metadata[record.header.id],
+            })),
+        },
+      })
+      return { ctx, reads }
+    }
+
+    const first = createContext({
+      a: { revision: 'r1', sizeBytes: 10 },
+      b: { revision: 'r2', eventCount: 1 },
+    })
+    const firstCollector = createStatsCollector(first.ctx, { cachePath })
+    const firstStats = await firstCollector.collect({ timeZone: 'UTC', now })
+    assert.deepEqual([...first.reads].sort(), ['a', 'b'])
+    const saved = JSON.parse(await readFile(cachePath, 'utf8'))
+    assert.equal(saved.version, 1)
+    assert.equal(saved.sessions.a.revision, undefined)
+    assert.equal(saved.sessions.a.sizeBytes, 10)
+    assert.equal(saved.sessions.a.fingerprint, '1|/code/alpha|0')
+    assert.equal(saved.sessions.b.eventCount, 1)
+    assert.equal(saved.sessions.b.fingerprint, '2|/code/beta|0')
+
+    const restart = createContext({
+      a: { revision: 'r1', sizeBytes: 10 },
+      b: { revision: 'r2', eventCount: 1 },
+    })
+    const restartCollector = createStatsCollector(restart.ctx, { cachePath })
+    const restartStats = await restartCollector.collect({ timeZone: 'UTC', now })
+    assert.deepEqual(restart.reads, [])
+    assert.equal(restartStats.totals.totalTokens, firstStats.totals.totalTokens)
+
+    const changedMeta = {
+      a: { revision: 'r1', sizeBytes: 11 },
+      b: { revision: 'r2', eventCount: 1 },
+    }
+    const changed = createContext(changedMeta)
+    const changedCollector = createStatsCollector(changed.ctx, { cachePath })
+    await changedCollector.collect({ timeZone: 'UTC', now })
+    assert.deepEqual(changed.reads, ['a'])
+    changedMeta.a = { revision: 'r1-second', sizeBytes: 11 }
+    await changedCollector.collect({ timeZone: 'UTC', now })
+    assert.deepEqual(changed.reads, ['a'])
+    changedMeta.b = { revision: 'r2', eventCount: 2 }
+    await changedCollector.collect({ timeZone: 'UTC', now })
+    assert.deepEqual(changed.reads, ['a', 'b'])
+    await changedCollector.collect({ timeZone: 'UTC', now, refresh: true })
+    assert.deepEqual([...changed.reads].sort(), ['a', 'a', 'b', 'b'])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('a live session ignores a matching persisted cache row', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-stats-cache-'))
+  try {
+    const cachePath = join(directory, 'stats-cache.json')
+    const now = Date.parse('2026-12-01T00:00:00Z')
+    const header = { id: 'a', createdAt: 1, cwd: '/code/alpha', isSeeded: false }
+    const metadata = { revision: 'r1', sizeBytes: 10 }
+    const makeContext = (live, events) => {
+      const reads = []
+      const ctx = fakeContext({
+        sessionQuery: {
+          listSessions: async () => [{ header, live, persisted: true }],
+          readSession: async (id) => {
+            reads.push(id)
+            return { session: header, inheritedEventCount: 0, events }
+          },
+        },
+        sessionPersistence: {
+          list: async () => [{ header, ...metadata }],
+        },
+      })
+      return { ctx, reads }
+    }
+    const first = makeContext(false, [
+      message(0, now, 1, 1, { inputTokens: 10, outputTokens: 1 }),
+    ])
+    await createStatsCollector(first.ctx, { cachePath }).collect({ timeZone: 'UTC', now })
+    assert.deepEqual(first.reads, ['a'])
+
+    const live = makeContext(true, [
+      message(0, now, 1, 1, { inputTokens: 10, outputTokens: 1 }),
+      message(1, now + 1000, 1, 2, { inputTokens: 5, outputTokens: 2 }),
+    ])
+    const stats = await createStatsCollector(live.ctx, { cachePath }).collect({
+      timeZone: 'UTC',
+      now,
+    })
+    assert.deepEqual(live.reads, ['a'])
+    assert.equal(stats.totals.totalTokens, 18)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('the collector lists live and persisted sessions without sessionQuery.listSessions', async () => {
+  const now = Date.parse('2026-12-01T00:00:00Z')
+  const storedHeader = { id: 'a', createdAt: 1, cwd: '/code/alpha', isSeeded: false }
+  const liveHeader = { id: 'live', createdAt: 2, cwd: '/code/beta', isSeeded: false }
+  const ctx = fakeContext({
+    sessionQuery: {
+      listSessions: async () => {
+        throw new Error('the direct listing path must not call sessionQuery.listSessions')
+      },
+      readSession: async (id) => ({
+        session: id === 'a' ? storedHeader : liveHeader,
+        inheritedEventCount: 0,
+        events: [message(0, now, 1, 1, { inputTokens: id === 'a' ? 10 : 4, outputTokens: 1 })],
+      }),
+    },
+    sessionPersistence: {
+      list: async () => [{ header: storedHeader, revision: 'r1', sizeBytes: 12 }],
+    },
+    sessions: {
+      list: () => [{ header: liveHeader }],
+    },
+  })
+  const stats = await createStatsCollector(ctx).collect({ timeZone: 'UTC', now })
+  assert.equal(stats.scannedSessions, 2)
+  assert.equal(stats.totals.totalTokens, 16)
+})
+
+test('an invalid persisted cache is ignored and rebuilt', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-stats-cache-'))
+  try {
+    const cachePath = join(directory, 'stats-cache.json')
+    await writeFile(cachePath, 'not json')
+    const now = Date.parse('2026-12-01T00:00:00Z')
+    const record = {
+      header: { id: 'a', createdAt: 1, cwd: '/code/alpha', isSeeded: false },
+      live: false,
+      persisted: true,
+    }
+    const reads = []
+    const ctx = fakeContext({
+      sessionQuery: {
+        listSessions: async () => [record],
+        readSession: async (id) => {
+          reads.push(id)
+          return {
+            session: record.header,
+            inheritedEventCount: 0,
+            events: [message(0, now, 1, 1, { inputTokens: 10, outputTokens: 1 })],
+          }
+        },
+      },
+      sessionPersistence: {
+        list: async () => [{ header: record.header, revision: 'r1', sizeBytes: 12 }],
+      },
+    })
+    const collector = createStatsCollector(ctx, { cachePath })
+    const stats = await collector.collect({ timeZone: 'UTC', now })
+    assert.deepEqual(reads, ['a'])
+    assert.equal(stats.totals.totalTokens, 11)
+    const saved = JSON.parse(await readFile(cachePath, 'utf8'))
+    assert.equal(saved.sessions.a.revision, undefined)
+    assert.equal(saved.sessions.a.sizeBytes, 12)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test('a cached read failure retries on the next request', async () => {

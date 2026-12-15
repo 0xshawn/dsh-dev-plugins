@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.17.0 — 2026-12-16
+
+Make token statistics incremental and persistent across Host restarts.
+
+- Contiguous live `session/event` events now fold directly into the cached
+  per-Session usage state, so an active Session no longer forces a full log
+  reread on the next statistics request. Out-of-order events still fall back
+  to a full reread.
+- Cold Session folds are persisted atomically to
+  `$DSH_HOME/dsh-dev-plugins/stats-cache.json`. A restart validates the stored
+  rows against the session persistence service's stable metric (byte size or
+  event count) plus the Session lifecycle fingerprint and only rereads
+  Sessions whose log changed or that are absent from the cache. The opaque
+  persistence revision is not persisted because dsh documents it as comparable
+  only within one service instance. The validation also runs on every later
+  request, and live Sessions always read the live log so unflushed events are
+  not hidden by an old row.
+- When `ctx.sessions` and `ctx.sessionPersistence` are available, the Session
+  listing merges both directly; otherwise it falls back to
+  `ctx.sessionQuery.listSessions`.
+- The first request after installation or an upgrade still scans the complete
+  history once; the page's **Refresh** action keeps forcing a full rescan.
+  Without `ctx.sessionPersistence`, the cache remains process-local.
+
 ## 0.16.2 — 2026-12-14
 
 Fix saving OpenDesign rotation keys from the settings page.

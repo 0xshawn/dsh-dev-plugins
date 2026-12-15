@@ -273,11 +273,19 @@ of their parent chain. Sessions not registered in a workspace fall back to a
 per-directory row; Sessions with no directory at all share one "Other sessions"
 row.
 
-The first request scans the complete history and may take a few seconds; later
-requests reuse a per-Session fold cache that the live `session/event` feed
-invalidates. The page's **Refresh** button forces a full rescan. Usage is
-attributed to the local day of the event that settled the billed sample, so a
-Turn crossing midnight stays on the day it settled. Set `statsPage: false` to hide the sidebar page and make the data route answer `404`.
+The first request after installation or an upgrade scans the complete history
+and may take a few seconds, then persists the per-Session folds to
+`$DSH_HOME/dsh-dev-plugins/stats-cache.json`. Later requests reuse that cache;
+contiguous live `session/event` events fold directly into the cached state
+instead of rereading the whole log. After a Host restart, and on every request,
+persisted rows are validated against the session persistence service's
+backend-provided stable metric (byte size or event count) plus the lifecycle
+fingerprint, so only changed or missing Sessions are reread. Sessions still live in memory always read the
+live log, so unflushed events are not hidden by an old cache row. The page's
+**Refresh** button forces a full rescan. Usage is attributed to the local day
+of the event that settled the billed sample, so a Turn crossing midnight stays
+on the day it settled. Set `statsPage: false` to hide the sidebar page and
+make the data route answer `404`.
 
 The page reads `GET /dsh-dev-plugins/stats/data?from=<ms>&to=<ms>&tz=<IANA>`
 (`from`/`to` optional, `refresh=1` forces a rescan). The route is read-only and
@@ -521,9 +529,14 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
    notifications stay as the fallback when the worker is unavailable.
 5. **Token statistics — Host route plus client panel.** Each Session log is
    folded into provider usage settlements (`assistant/message`/`assistant/attempt`
-   usage samples, replacement and retry aware) and cached per Session id. A
-   `session/event` listener marks the Session dirty, so the next request rereads
-   only what changed. The Host registers the exact route
+   usage samples, replacement and retry aware) and cached per Session id.
+   Contiguous live `session/event` events fold directly into the in-memory
+   state instead of marking the whole Session dirty; cold Session folds are
+   written atomically to `$DSH_HOME/dsh-dev-plugins/stats-cache.json` and
+   validated on every request by the optional `ctx.sessionPersistence` stable
+   metric (byte size or event count) plus the lifecycle fingerprint. When `ctx.sessions` and
+   `ctx.sessionPersistence` are both available, the listing merges live and
+   persisted records directly. The Host registers the exact route
    `/dsh-dev-plugins/stats/data` on `ctx.webServer` with `auth: 'required'`, so
    admission applies the stock Host/Origin fence and credential provider. The
    browser half registers a `main` panel and a `sidebar.panellist` entry; the
@@ -549,7 +562,7 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 - **Trusted hosts are not authentication.** They only admit the authority to the Host/Origin fence; the signed session cookie still gates every RPC. Never expose the listener port to an untrusted network without TLS and a proxy you control.
 - **Plain HTTP leaks the token.** Terminate TLS at the proxy or with `--tls-cert/--tls-key`; the upstream guide covers cookie `Secure` behaviour.
 - **The login form does not rate-limit.** It only reveals an input for the same high-entropy launch token the printed URL carries; a proxy-level rate limit is still the right control for exposed endpoints. The form never renders for an authority the Host/Origin fence rejects.
-- **The statistics route exposes usage metadata.** It is authenticated with the same launch-token cookie and trusted-authority fence as `/api`, and it returns only per-workspace and per-day token totals plus workspace paths — never prompts, responses, or tool arguments. Anyone with the owner credential already has the full UI; `statsPage: false` makes the always-registered route answer `404` to authenticated callers.
+- **The statistics route exposes usage metadata.** It is authenticated with the same launch-token cookie and trusted-authority fence as `/api`, and it returns only per-workspace and per-day token totals plus workspace paths — never prompts, responses, or tool arguments. Anyone with the owner credential already has the full UI; `statsPage: false` makes the always-registered route answer `404` to authenticated callers. The local `$DSH_HOME/dsh-dev-plugins/stats-cache.json` file is created with `0600` permissions and stores only Session ids, stable metadata, workspace path fingerprints, and token counts with settlement times, never message content.
 - **Feishu settings are credentials.** The webhook URL embeds the bot's hook token and the signature secret authorizes posts to that group. Both live in the profile patch and are readable by anyone holding the owner credential (the settings page shows them, and `dsh --dump-config` prints them verbatim), so protect the profile file and give the bot no privilege beyond posting to the target group. `feishuWebhook: ''` stops delivery immediately.
 - **Do not add a CSP that blocks inline scripts.** dsh's own boot globals require inline script permission; a proxy-injected CSP without `'unsafe-inline'` (or a nonce covering it) blocks them while the page still loads.
 
@@ -602,7 +615,7 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 - Feishu delivery needs `agent/status`, `agent/error`, the `session/event` approval audit pair, and the `user-questions/request` waterfall. If a future dsh version drops one, that event class stays silent while the browser half keeps working. The Host must reach the webhook over HTTPS (loopback HTTP is allowed for tests); messages are not retried, and the settings are stored in plain text in the profile patch.
 - Browser notifications resolve the nested `uiSession.sessionStatus` inside `ctx.inject`; when it is absent only notifications stay off, while the stats panel, TPS pill, settings section, and composer rewrite keep running. `ctx.sessions` remains required by the notification subscription. The page must stay open for notifications; there is no push subscription. The client session list projects the raw `parentSessionId` field onto rows as `parentId`; both shapes suppress a row that carries a parent link, so subagent rows stop notifying.
 - Notification clicks go through the service worker registered by the client. If the Host route `/dsh-dev-plugins/sw.js` is unreachable, or the origin is not a secure context, the client falls back to page notifications and the browser's own click activation. The worker holds the tab table in memory: after Chrome stops the idle worker, the first click falls back to the focused tab (or the first dsh tab) instead of the tab that was showing the Session; the next viewing update restores the mapping.
-- Token statistics need `ctx.sessionQuery` (`listSessions` and `readSession`), `ctx.workspaceRegistry` (optional; an absent registry falls back to per-directory grouping), and `ctx.webServer.register`. When the session query service is missing, the data route answers `503` and the panel shows its load error.
+- Token statistics need `ctx.sessionQuery` (`listSessions` and `readSession`), `ctx.workspaceRegistry` (optional; an absent registry falls back to per-directory grouping), `ctx.sessionPersistence` (optional; together with `ctx.sessions` it lists live and persisted Sessions directly and validates the persisted cache), `ctx.sessions` (optional; without it the listing falls back to `ctx.sessionQuery.listSessions`), and `ctx.webServer.register`. When the session query service is missing, the data route answers `503` and the panel shows its load error; without `ctx.sessionPersistence` the cache is process-local and a restart rescans everything.
 - The alias token is captured once from the startup entry URL. A host-plugin reload keeps the captured value; a `dsh web` restart minted a new process token, so restart reprints the new URL and the alias follows it.
 
 ## Development
