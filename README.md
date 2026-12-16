@@ -365,14 +365,15 @@ replace the Authorization header per request without changing the provider row:
   a stored value and is not cooling down. Exhausted keys cool for
   `keyRotationCooldownHours` (5 by default, matching the OpenDesign 5-hour
   window). When no key is eligible, the original failure is returned.
-- **Recovery probes.** While keys are cooling, the Host periodically probes
-  them with a minimal completion through the configured provider and its first
-  model, using a one-shot Authorization header for the account under test.
-  A successful probe clears that key's cooldown; when the recovered account is
-  earlier in the configured order, or the active key is still cooling, it
-  becomes active. The interval is `keyRotationProbeMinutes` (5 by default;
-  `0` disables probes). Each probe is a real model request and consumes a
-  small amount of quota or tokens.
+- **Recovery probes.** While the active key is cooling, the Host periodically
+  probes every configured account; while it works, only earlier cooling
+  accounts are checked so a recovered primary can take over. A probe sends a
+  minimal completion through the configured provider and its first model, using
+  a one-shot Authorization header for the account under test. A successful
+  probe clears that key's cooldown and, for an earlier or currently cooling
+  key, makes it active. The interval is `keyRotationProbeMinutes` (5 by default;
+  `0` disables probes). Each probe is a real model request and consumes a small
+  amount of quota or tokens.
 - **N keys.** Add, remove, and reorder rows in Settings → **Dev plugins** →
   **OpenDesign key rotation**. Key values go to the DSH credential store under
   `OPEN_DESIGN_API_KEY`, `OPEN_DESIGN_API_KEY_2`, and so on; the profile config

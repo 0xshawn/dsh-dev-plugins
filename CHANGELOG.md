@@ -4,17 +4,18 @@
 
 Probe cooling OpenDesign keys for recovered quota and switch back automatically.
 
-- While any configured key is cooling, the Host sends a minimal completion
-  through the rotation provider and its first model, using a one-shot
-  Authorization header for each candidate. A successful probe clears that key's
-  cooldown and makes it active when it is earlier in the configured order, or
-  when the active key is still cooling.
+- A cooling active key triggers probes of every configured key; a working
+  active key only probes earlier cooling keys, so recovered primary accounts
+  can take over without probing later accounts forever. Each probe sends a
+  minimal completion through the rotation provider and its first model, using
+  a one-shot Authorization header for the account under test.
 - Probes run at most once per `keyRotationProbeMinutes` (default 5; `0`
   disables them), and the settings group exposes the interval. Each probe is a
   real model request and consumes a small amount of quota.
-- A successful probe also clears the cooldown of later accounts without
-  replacing the active key. After a quota failure, the next probe waits one
-  interval instead of firing immediately.
+- A successful probe clears that key's cooldown and makes it active when it is
+  earlier in the configured order or the active key is still cooling. After a
+  quota failure, the next probe waits one interval instead of firing
+  immediately.
 
 ## 0.17.0 — 2026-12-16
 

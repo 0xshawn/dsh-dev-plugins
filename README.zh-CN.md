@@ -209,11 +209,12 @@ provider 行：
 - **按顺序接替。** 下一把是列表里下一个仍有 key、且不在冷却中的账号。耗尽
   的 key 会冷却 `keyRotationCooldownHours` 小时（默认 5，对应 OpenDesign 的
   5 小时窗口）。没有可用账号时返回原来的错误。
-- **自动探测恢复。** 有 key 冷却时，宿主按 `keyRotationProbeMinutes`
-  （默认 5 分钟，0 关闭）用配置的 provider 及其第一个模型发一个最小补全
-  请求，并通过一次性 Authorization 头指定被测账号。探测成功会清除该 key
-  的冷却；恢复的账号排在当前 key 前面，或当前 key 仍在冷却时，它就切为
-  当前 key。每次探测都是真实模型请求，会消耗少量额度或 token。
+- **自动探测恢复。** 当前 key 冷却时，宿主会探测所有已配置账号；当前 key
+  正常时只探测前面仍在冷却的账号，让恢复的主 key 能自动切回。探测按
+  `keyRotationProbeMinutes`（默认 5 分钟，0 关闭）用配置的 provider 及其
+  第一个模型发一个最小补全请求，并通过一次性 Authorization 头指定被测
+  账号。探测成功会清除该 key 的冷却；前面的账号或当前仍在冷却的账号恢复
+  后就切为当前 key。每次探测都是真实模型请求，会消耗少量额度或 token。
 - **支持 N 把 key。** 在 设置 → **开发插件** → **OpenDesign 密钥轮换**
   里添加、删除、排序。key 值存进 DSH 凭据库的 `OPEN_DESIGN_API_KEY`、
   `OPEN_DESIGN_API_KEY_2` 等引用；profile 配置里只存引用名。

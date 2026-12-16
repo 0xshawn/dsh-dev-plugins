@@ -521,7 +521,7 @@ test('a probe checks an earlier key after its cooldown deadline has passed', asy
   assert.equal(llm.calls.length, 1)
 })
 
-test('a recovered later key clears its cooldown without replacing the active key', async () => {
+test('a later cooling key is not probed while the active key works', async () => {
   const home = await tempHome()
   const statePath = join(home, 'state.json')
   writeKeyRotationState(statePath, {
@@ -547,9 +547,8 @@ test('a recovered later key clears its cooldown without replacing the active key
   await controller.reload()
   await controller.probe()
   assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
-  assert.equal(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY_2, undefined)
-  assert.equal(llm.calls.length, 1)
-  assert.equal(llm.calls[0].authorization, 'Bearer key-two')
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY_2 > Date.now())
+  assert.equal(llm.calls.length, 0)
 })
 
 test('a cooling active key uses the first probe that succeeds', async () => {
