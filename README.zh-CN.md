@@ -100,11 +100,12 @@ dsh web --host 127.0.0.1 --port 3080 --no-open
     draftBox: true
     # 启用浏览器控制 MCP 工具（重启 dsh web 后生效）。
     browserControl: true
-    # 当前 key 报额度耗尽时，按顺序在 open-design 路由的多把凭据之间轮换。
-    # key 明文只进凭据库，不写进这个文件。
+    # 当前 key 报额度耗尽时，按顺序在 open-design 路由的多把凭据之间轮换；
+    # 冷却中的 key 会定期探测额度是否恢复。key 明文只进凭据库，不写进这个文件。
     keyRotationEnabled: false
     keyRotationProvider: open-design
     keyRotationCooldownHours: 5
+    keyRotationProbeMinutes: 5
     keyRotationAccounts: []
 ```
 
@@ -200,17 +201,23 @@ bundle 还带一个手写、无需构建的浏览器客户端：监听 Session �
 bundle 可以维护一份有序 key 列表，在请求头里替换 Authorization，不用改
 provider 行：
 
-- **粘性，不随机。** 当前 key 会持久化，只有 provider 报额度耗尽时才换。
-  成功的请求不会触发轮换，提示缓存会一直落在同一个账号上，直到额度用完。
+- **粘性，不随机。** 当前 key 会持久化，成功请求期间保持同一账号。provider
+  报额度耗尽时切下一把；后台探测确认前面的账号恢复可用时也会切回。
 - **只认配额。** 触发条件是 `QUOTA` / `ACCOUNT_QUOTA`、HTTP 402，或错误正文
   明确写额度/余额耗尽。429 里写的是速率、并发或 RPM 限制时属于暂时故障，
   不轮换。
 - **按顺序接替。** 下一把是列表里下一个仍有 key、且不在冷却中的账号。耗尽
   的 key 会冷却 `keyRotationCooldownHours` 小时（默认 5，对应 OpenDesign 的
   5 小时窗口）。没有可用账号时返回原来的错误。
+- **自动探测恢复。** 有 key 冷却时，宿主按 `keyRotationProbeMinutes`
+  （默认 5 分钟，0 关闭）用配置的 provider 及其第一个模型发一个最小补全
+  请求，并通过一次性 Authorization 头指定被测账号。探测成功会清除该 key
+  的冷却；恢复的账号排在当前 key 前面，或当前 key 仍在冷却时，它就切为
+  当前 key。每次探测都是真实模型请求，会消耗少量额度或 token。
 - **支持 N 把 key。** 在 设置 → **开发插件** → **OpenDesign 密钥轮换**
   里添加、删除、排序。key 值存进 DSH 凭据库的 `OPEN_DESIGN_API_KEY`、
   `OPEN_DESIGN_API_KEY_2` 等引用；profile 配置里只存引用名。
+  冷却时间和探测间隔也在同一分组里修改。
 - **基线凭据。** provider 行仍会解析 `OPEN_DESIGN_API_KEY`；即使把它移出
   轮换列表，也要保留这条凭据，否则宿主在替换请求头之前就会失败。
 - 当前 key、冷却截止时间和顺序按 profile 保存在

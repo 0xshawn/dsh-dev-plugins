@@ -1375,9 +1375,9 @@ test('the settings section exposes one switch per bundle feature', async () => {
   assert.deepEqual(calls, [['loginPage', false]])
 
   const inputs = flatten(page).filter((node) => node.type === 'input')
-  assert.equal(inputs.length, 3)
-  assert.deepEqual(inputs.map((node) => node.props.type), ['text', 'password', 'number'])
-  assert.deepEqual(inputs.map((node) => node.props.value), ['', '', '5'])
+  assert.equal(inputs.length, 4)
+  assert.deepEqual(inputs.map((node) => node.props.type), ['text', 'password', 'number', 'number'])
+  assert.deepEqual(inputs.map((node) => node.props.value), ['', '', '5', '5'])
   const saveButtons = flatten(page).filter((node) => node.type === 'button' && node.props.className === 'dsh-settings-save')
   assert.equal(saveButtons.length, 3)
   assert.equal(saveButtons.slice(0, 2).every((node) => node.props.disabled), true)
@@ -1421,6 +1421,7 @@ test('the key rotation list stores keys and account order', async () => {
       keyRotationEnabled: true,
       keyRotationProvider: 'open-design',
       keyRotationCooldownHours: 4,
+      keyRotationProbeMinutes: 5,
       keyRotationAccounts: accounts,
     },
   }
@@ -1530,6 +1531,20 @@ test('the key rotation list stores keys and account order', async () => {
     ],
   ])
 
+  calls.length = 0
+  page = render()
+  const probeInput = flatten(page).find(
+    (node) => node.type === 'input' && node.props['aria-label'] === 'keyRotationProbe',
+  )
+  probeInput.props.onChange({ target: { value: '15' } })
+  page = render()
+  const probeInputAfter = flatten(page).find(
+    (node) => node.type === 'input' && node.props['aria-label'] === 'keyRotationProbe',
+  )
+  assert.equal(probeInputAfter.props.value, '15')
+  probeInputAfter.props.onBlur()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(calls, [['keyRotationProbeMinutes', 15]])
 })
 
 test('the rotation panel only deletes credentials it generated', async () => {
