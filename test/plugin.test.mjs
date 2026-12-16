@@ -95,6 +95,7 @@ test('Config defaults keep the patch behaviour', () => {
     'keyRotationEnabled',
     'keyRotationProvider',
     'keyRotationCooldownHours',
+    'keyRotationProbeMinutes',
     'keyRotationAccounts',
   ]) {
     assert.equal(typeof defaults[key]?.get, 'function', `${key} must be volatile`)
@@ -104,6 +105,7 @@ test('Config defaults keep the patch behaviour', () => {
   assert.equal(defaults.keyRotationEnabled.get(), false)
   assert.equal(defaults.keyRotationProvider.get(), 'open-design')
   assert.equal(defaults.keyRotationCooldownHours.get(), 5)
+  assert.equal(defaults.keyRotationProbeMinutes.get(), 5)
   assert.deepEqual(defaults.keyRotationAccounts.get(), [])
   assert.equal(Config({ feishuWebhook: 'https://example.test/hook' }).feishuWebhook.get(), 'https://example.test/hook')
   assert.equal(typeof defaults.launchToken, 'string', 'launchToken stays out of the settings form')

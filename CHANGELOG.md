@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.18.0 — 2026-12-16
+
+Probe cooling OpenDesign keys for recovered quota and switch back automatically.
+
+- A cooling active key triggers probes of every configured key; a working
+  active key only probes earlier cooling keys, so recovered primary accounts
+  can take over without probing later accounts forever. Each probe sends a
+  minimal completion through the rotation provider and its first model, using
+  a one-shot Authorization header for the account under test.
+- Probes run at most once per `keyRotationProbeMinutes` (default 5; `0`
+  disables them), and the settings group exposes the interval. Each probe is a
+  real model request and consumes a small amount of quota.
+- A successful probe clears that key's cooldown and makes it active when it is
+  earlier in the configured order or the active key is still cooling.
+- Unloading the Host plugin cancels the probe scheduler and the probe in
+  progress, so a stale probe cannot switch keys or clear cooldowns after the
+  plugin is gone.
+
 ## 0.17.0 — 2026-12-16
 
 Make token statistics incremental and persistent across Host restarts.

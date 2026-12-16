@@ -102,11 +102,13 @@ Override the `dsh-dev-plugins` row in the profile patch (`$DSH_HOME/profiles/web
     # Enable the browser-control MCP tools (applies after dsh web restarts).
     browserControl: true
     # Rotate the open-design route between ordered credential references when
-    # the active key reports an exhausted quota. Key values live in the
-    # credential store, never in this file.
+    # the active key reports an exhausted quota, and probe cooling keys for
+    # recovered quota. Key values live in the credential store, never in this
+    # file.
     keyRotationEnabled: false
     keyRotationProvider: open-design
     keyRotationCooldownHours: 5
+    keyRotationProbeMinutes: 5
     keyRotationAccounts: []
 ```
 
@@ -353,10 +355,9 @@ The `open-design` provider row resolves one `apiKeyEnv`, so the stock route
 cannot express two subscriptions. This bundle can keep an ordered key list and
 replace the Authorization header per request without changing the provider row:
 
-- **Sticky, not random.** The active key is persisted and replaced only when
-  the provider reports an exhausted quota. A successful request never rotates,
-  so the provider-side prompt cache stays on one account until its quota runs
-  out.
+- **Sticky, not random.** The active key is persisted and stays on one account
+  across successful requests. It rotates when the provider reports an exhausted
+  quota, or when a background probe proves an earlier account is usable again.
 - **Quota only.** Rotation reacts to `QUOTA` / `ACCOUNT_QUOTA`, HTTP 402, or an
   error body naming an exhausted quota or balance. A 429 that names a rate,
   concurrency, or RPM limit is transient and does not rotate.
@@ -364,10 +365,20 @@ replace the Authorization header per request without changing the provider row:
   a stored value and is not cooling down. Exhausted keys cool for
   `keyRotationCooldownHours` (5 by default, matching the OpenDesign 5-hour
   window). When no key is eligible, the original failure is returned.
+- **Recovery probes.** While the active key is cooling, the Host periodically
+  probes every configured account; while it works, only earlier cooling
+  accounts are checked so a recovered primary can take over. A probe sends a
+  minimal completion through the configured provider and its first model, using
+  a one-shot Authorization header for the account under test. A successful
+  probe clears that key's cooldown and, for an earlier or currently cooling
+  key, makes it active. The interval is `keyRotationProbeMinutes` (5 by default;
+  `0` disables probes). Each probe is a real model request and consumes a small
+  amount of quota or tokens.
 - **N keys.** Add, remove, and reorder rows in Settings → **Dev plugins** →
   **OpenDesign key rotation**. Key values go to the DSH credential store under
   `OPEN_DESIGN_API_KEY`, `OPEN_DESIGN_API_KEY_2`, and so on; the profile config
-  stores only those references.
+  stores only those references. The same group edits the cooldown and probe
+  interval.
 - **Baseline credential.** The provider row still resolves
   `OPEN_DESIGN_API_KEY`; keep that credential set even if you remove it from
   the rotation list, or the stock route fails before the header rewrite runs.

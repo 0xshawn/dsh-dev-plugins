@@ -48,11 +48,51 @@ function liveConfig(accounts, overrides = {}) {
     keyRotationEnabled: true,
     keyRotationProvider: 'open-design',
     keyRotationCooldownHours: 5,
+    keyRotationProbeMinutes: 5,
     ...overrides,
   }
   return {
     ...Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { get: () => value }])),
     keyRotationAccounts: { get: () => accounts },
+  }
+}
+
+/** Minimal llm service; outcomes map an Authorization value to ok, error, or throw. */
+function fakeLlm(ctx, outcomes) {
+  const calls = []
+  return {
+    calls,
+    listModels: async (provider) => [{ provider, id: 'probe-model', name: 'Probe model' }],
+    resolveModelInfo: async (provider, id) => ({
+      provider,
+      id,
+      name: id,
+      reasoning: { efforts: [{ id: 'off', name: 'Off' }] },
+    }),
+    stream: async function* (options) {
+      const headers = new Headers()
+      ctx.listener('llm-pi-ai/request-headers')(
+        { provider: options.provider, model: options.model, purpose: options.purpose },
+        headers,
+        () => headers,
+      )
+      calls.push({
+        provider: options.provider,
+        model: options.model,
+        purpose: options.purpose,
+        maxTokens: options.maxTokens,
+        reasoningEffort: options.reasoningEffort,
+        authorization: headers.get('authorization'),
+      })
+      const outcome = outcomes[headers.get('authorization')] ?? outcomes.default
+      if (outcome === 'throw') throw new Error('probe transport failure')
+      if (outcome === 'error') {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'QUOTA', message: 'quota exhausted' } } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: 'OK' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
   }
 }
 
@@ -411,4 +451,369 @@ test('the status route reports the active key, masks, and cooldowns', async () =
   route.handler({ method: 'POST' }, rejected)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(rejected.status, 405)
+})
+
+test('a successful probe switches back to a cooling earlier key', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  writeKeyRotationState(statePath, {
+    activeRef: 'OPEN_DESIGN_API_KEY_2',
+    cooldowns: { OPEN_DESIGN_API_KEY: Date.now() + 60_000 },
+  })
+  const services = {
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  }
+  const ctx = fakeContext(services)
+  const llm = fakeLlm(ctx, { 'Bearer key-one': 'ok' })
+  services.llm = llm
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath },
+  )
+  await controller.reload()
+  await controller.probe()
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
+  assert.equal(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY, undefined)
+  const persisted = readKeyRotationState(statePath)
+  assert.equal(persisted.activeRef, 'OPEN_DESIGN_API_KEY')
+  assert.deepEqual(persisted.cooldowns, {})
+  assert.equal(llm.calls.length, 1)
+  assert.equal(llm.calls[0].provider, 'open-design')
+  assert.equal(llm.calls[0].authorization, 'Bearer key-one')
+  assert.equal(llm.calls[0].model, 'probe-model')
+  assert.equal(llm.calls[0].maxTokens, 8)
+  assert.equal(llm.calls[0].reasoningEffort, 'off')
+})
+
+test('a probe checks an earlier key after its cooldown deadline has passed', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  writeKeyRotationState(statePath, {
+    activeRef: 'OPEN_DESIGN_API_KEY_2',
+    cooldowns: { OPEN_DESIGN_API_KEY: Date.now() - 60_000 },
+  })
+  const services = {
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  }
+  const ctx = fakeContext(services)
+  const llm = fakeLlm(ctx, { 'Bearer key-one': 'ok' })
+  services.llm = llm
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath },
+  )
+  await controller.reload()
+  await controller.probe()
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
+  assert.equal(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY, undefined)
+  assert.equal(llm.calls.length, 1)
+})
+
+test('a later cooling key is not probed while the active key works', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  writeKeyRotationState(statePath, {
+    activeRef: 'OPEN_DESIGN_API_KEY',
+    cooldowns: { OPEN_DESIGN_API_KEY_2: Date.now() + 60_000 },
+  })
+  const services = {
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  }
+  const ctx = fakeContext(services)
+  const llm = fakeLlm(ctx, { 'Bearer key-two': 'ok' })
+  services.llm = llm
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath },
+  )
+  await controller.reload()
+  await controller.probe()
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY_2 > Date.now())
+  assert.equal(llm.calls.length, 0)
+})
+
+test('a cooling active key uses the first probe that succeeds', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  writeKeyRotationState(statePath, {
+    activeRef: 'OPEN_DESIGN_API_KEY_2',
+    cooldowns: {
+      OPEN_DESIGN_API_KEY: Date.now() + 60_000,
+      OPEN_DESIGN_API_KEY_2: Date.now() + 60_000,
+    },
+  })
+  const services = {
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  }
+  const ctx = fakeContext(services)
+  const llm = fakeLlm(ctx, { 'Bearer key-one': 'error', 'Bearer key-two': 'ok' })
+  services.llm = llm
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath },
+  )
+  await controller.reload()
+  await controller.probe()
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY > Date.now())
+  assert.equal(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY_2, undefined)
+  assert.deepEqual(
+    llm.calls.map((call) => call.authorization),
+    ['Bearer key-one', 'Bearer key-two'],
+  )
+})
+
+test('a zero probe interval disables background checks', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  writeKeyRotationState(statePath, {
+    activeRef: 'OPEN_DESIGN_API_KEY_2',
+    cooldowns: { OPEN_DESIGN_API_KEY: Date.now() + 60_000 },
+  })
+  const services = {
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  }
+  const ctx = fakeContext(services)
+  const llm = fakeLlm(ctx, { 'Bearer key-one': 'ok' })
+  services.llm = llm
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig(
+      [
+        { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+        { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+      ],
+      { keyRotationProbeMinutes: 0 },
+    ),
+    { statePath },
+  )
+  await controller.reload()
+  await controller.probe()
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY > Date.now())
+  assert.equal(llm.calls.length, 0)
+})
+
+test('the probe timer recovers a cooling key without a request', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  writeKeyRotationState(statePath, {
+    activeRef: 'OPEN_DESIGN_API_KEY_2',
+    cooldowns: { OPEN_DESIGN_API_KEY: Date.now() + 60_000 },
+  })
+  const services = {
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  }
+  const ctx = fakeContext(services)
+  const cleanups = []
+  ctx.effect = (callback) => {
+    const dispose = callback()
+    if (typeof dispose === 'function') cleanups.push(dispose)
+    return dispose
+  }
+  const llm = fakeLlm(ctx, { 'Bearer key-one': 'ok' })
+  services.llm = llm
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath, probeTickMs: 5 },
+  )
+  await controller.reload()
+  try {
+    const deadline = Date.now() + 500
+    while (controller.snapshot().activeRef !== 'OPEN_DESIGN_API_KEY' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  } finally {
+    for (const dispose of cleanups.splice(0)) dispose()
+  }
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
+  assert.equal(llm.calls.length, 1)
+  assert.equal(llm.calls[0].authorization, 'Bearer key-one')
+})
+
+test('unloading the plugin cancels an in-flight probe', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  writeKeyRotationState(statePath, {
+    activeRef: 'OPEN_DESIGN_API_KEY_2',
+    cooldowns: {
+      OPEN_DESIGN_API_KEY: Date.now() + 60_000,
+      OPEN_DESIGN_API_KEY_2: Date.now() + 60_000,
+    },
+  })
+  const services = {
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  }
+  const ctx = fakeContext(services)
+  const cleanups = []
+  ctx.effect = (callback) => {
+    const dispose = callback()
+    if (typeof dispose === 'function') cleanups.push(dispose)
+    return dispose
+  }
+  const calls = []
+  let startedResolve
+  const started = new Promise((resolve) => {
+    startedResolve = resolve
+  })
+  services.llm = {
+    listModels: async (provider) => [{ provider, id: 'probe-model', name: 'Probe model' }],
+    resolveModelInfo: async (provider, id) => ({ provider, id, name: id }),
+    stream: async function* (options) {
+      const headers = new Headers()
+      ctx.listener('llm-pi-ai/request-headers')(
+        { provider: options.provider, model: options.model, purpose: options.purpose },
+        headers,
+        () => headers,
+      )
+      const authorization = headers.get('authorization')
+      calls.push(authorization)
+      if (authorization === 'Bearer key-one') {
+        startedResolve()
+        await new Promise((resolve, reject) => {
+          if (options.signal?.aborted) {
+            reject(new Error('aborted'))
+            return
+          }
+          options.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+        return
+      }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath },
+  )
+  await controller.reload()
+  const probe = controller.probe()
+  await started
+  for (const dispose of cleanups.splice(0)) dispose()
+  let settleTimer
+  const settled = await Promise.race([
+    probe.then(() => 'resolved'),
+    new Promise((resolve) => {
+      settleTimer = setTimeout(() => resolve('timeout'), 500)
+    }),
+  ])
+  clearTimeout(settleTimer)
+  assert.equal(settled, 'resolved')
+  assert.deepEqual(calls, ['Bearer key-one'])
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY > Date.now())
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY_2 > Date.now())
+  await controller.probe()
+  assert.deepEqual(calls, ['Bearer key-one'])
+})
+
+test('all failing probes leave the rotation state unchanged', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  const now = Date.now()
+  writeKeyRotationState(statePath, {
+    activeRef: 'OPEN_DESIGN_API_KEY_2',
+    cooldowns: {
+      OPEN_DESIGN_API_KEY: now + 60_000,
+      OPEN_DESIGN_API_KEY_2: now + 60_000,
+    },
+  })
+  const services = {
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  }
+  const ctx = fakeContext(services)
+  const llm = fakeLlm(ctx, { default: 'error' })
+  services.llm = llm
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath },
+  )
+  await controller.reload()
+  await controller.probe()
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY > Date.now())
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY_2 > Date.now())
+  assert.deepEqual(
+    llm.calls.map((call) => call.authorization),
+    ['Bearer key-one', 'Bearer key-two'],
+  )
+})
+
+test('a failing model lookup skips the probe without throwing', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  const now = Date.now()
+  writeKeyRotationState(statePath, {
+    activeRef: 'OPEN_DESIGN_API_KEY_2',
+    cooldowns: { OPEN_DESIGN_API_KEY: now + 60_000 },
+  })
+  const services = {
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+    llm: {
+      listModels: async () => {
+        throw new Error('catalog unavailable')
+      },
+      stream: async function* () {},
+    },
+  }
+  const ctx = fakeContext(services)
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath },
+  )
+  await controller.reload()
+  await controller.probe()
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
+  assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY > now)
 })
