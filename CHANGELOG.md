@@ -13,9 +13,10 @@ Probe cooling OpenDesign keys for recovered quota and switch back automatically.
   disables them), and the settings group exposes the interval. Each probe is a
   real model request and consumes a small amount of quota.
 - A successful probe clears that key's cooldown and makes it active when it is
-  earlier in the configured order or the active key is still cooling. After a
-  quota failure, the next probe waits one interval instead of firing
-  immediately.
+  earlier in the configured order or the active key is still cooling.
+- Unloading the Host plugin cancels the probe scheduler and the probe in
+  progress, so a stale probe cannot switch keys or clear cooldowns after the
+  plugin is gone.
 
 ## 0.17.0 — 2026-12-16
 
