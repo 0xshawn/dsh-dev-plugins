@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.18.1 — 2026-12-18
+
+Verify compatibility with dsh 0.3.0-rc.4.
+
+- Checked the upgrade guides from dsh 0.3.0-alpha.1 through 0.3.0-rc.4
+  against every Host and Client surface used by the plugin; no breaking
+  change affects it.
+- Exercised an isolated Web profile running dsh 0.3.0-rc.4: token alias
+  redirect, login form, token statistics and notification worker routes,
+  key-rotation status route, five injected feature globals, client plugin
+  activation, the Token statistics sidebar entry, and the draft dialog. The
+  full deployment Web bundle set also composed and booted under rc.4.
+- No runtime code change; `engines.dsh` remains `>=0.3.0-0 <0.4.0-0`.
+
 ## 0.18.0 — 2026-12-16
 
 Probe cooling OpenDesign keys for recovered quota and switch back automatically.

@@ -601,10 +601,14 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 
 ## Compatibility
 
-- Targets dsh `0.3.0-alpha.1` (the version pinned by `hapi-deployment`). Both
-  halves and the login/stats flows were exercised on an isolated Web profile:
-  the fixed-token redirect, the token form, the stats route, and the five
-  injected feature globals.
+- Targets dsh `0.3.0-rc.4`. Checked the upgrade guides from `0.3.0-alpha.1`
+  through `0.3.0-rc.4` against every Host and Client surface the plugin uses;
+  no breaking change affects it. On an isolated Web profile the fixed-token
+  redirect, token form, token statistics and notification worker routes,
+  key-rotation status route, five injected feature globals, the Token
+  statistics sidebar entry, and the draft dialog all worked, and the client
+  loaded without exceptions. The full deployment Web bundle set also composed
+  and booted under `0.3.0-rc.4`.
 - Declared range: `engines.dsh >=0.3.0-0 <0.4.0-0`. dsh 0.2.x is no longer
   supported; 0.11.1 remains the last release for it. The plugin uses the 0.3
   request middleware, route `auth` policy, and `connection.authentication`

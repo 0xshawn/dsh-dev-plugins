@@ -327,7 +327,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 
 ## 兼容性
 
-- 目标版本为 dsh `0.3.0-alpha.1`（`hapi-deployment` 固定的版本）。两半及登录/统计流程已在隔离的 Web profile 上验证：固定令牌跳转、令牌表单、Cookie 交换、页面加载、通知/统计/输入框/草稿/TPS 全局变量、统计面板与设置分区。
+- 目标版本为 dsh `0.3.0-rc.4`。已对照插件使用的全部 Host 与 Client 接口检查 `0.3.0-alpha.1` 到 `0.3.0-rc.4` 的升级指南，没有影响本插件的破坏性变更。在隔离的 Web profile 上，固定令牌跳转、令牌表单、Token 统计与通知 service worker 路由、key-rotation 状态路由、五个注入功能全局变量、Token 统计侧边栏入口和草稿弹窗均正常工作，客户端加载无异常；部署 profile 的整套 Web bundle 也已在 `0.3.0-rc.4` 下完成组合并启动。
 - 声明范围：`engines.dsh >=0.3.0-0 <0.4.0-0`。不再支持 dsh 0.2.x；0.11.1 是最后一个支持它的版本。插件使用 0.3 的请求中间件、路由 `auth` 策略与 `connection.authentication` 注册表，0.2.x 均不存在。
 - 插件行仅适用于 Web profile；没有 `connection` 服务的 profile 中该行保持 inactive，安装也不会生效。
 - `npm install -g @deepseek-ai/dsh@<version>` 升级 dsh 不会改动 profile，插件继续可用；升级后重启 `dsh web` 即加载新版本。
