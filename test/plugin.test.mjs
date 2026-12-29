@@ -75,7 +75,7 @@ function fakeConnection() {
 
 test('plugin metadata follows the Cordis plugin shape', () => {
   assert.equal(name, 'dsh-dev-plugins')
-  assert.deepEqual(inject, ['connection', 'connection.authentication'])
+  assert.deepEqual(inject, ['connection', 'connection:authentication'])
 })
 
 test('Config defaults keep the patch behaviour', () => {

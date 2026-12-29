@@ -601,18 +601,23 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 
 ## Compatibility
 
-- Targets dsh `0.3.0-rc.4`. Checked the upgrade guides from `0.3.0-alpha.1`
-  through `0.3.0-rc.4` against every Host and Client surface the plugin uses;
-  no breaking change affects it. On an isolated Web profile the fixed-token
+- Targets dsh `0.4.0-rc.1`. Checked the upgrade guides from `0.3.0-rc.4`
+  through `0.4.0-alpha.3` against every Host and Client surface the plugin
+  uses; the guide items that changed a used surface are the
+  `agent/request-finish` waterfall, the workspace environment store, and the
+  colon-separated associated service keys. Key rotation now reads
+  `config.provider` and `reason.failure`, token statistics resolve a
+  workspace directory through
+  `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)`, and
+  the plugin injects `connection:authentication`, `remote:credentials`, and
+  `uiSession:sessionStatus`. On an isolated Web profile the fixed-token
   redirect, token form, token statistics and notification worker routes,
   key-rotation status route, five injected feature globals, the Token
-  statistics sidebar entry, and the draft dialog all worked, and the client
-  loaded without exceptions. The full deployment Web bundle set also composed
-  and booted under `0.3.0-rc.4`.
-- Declared range: `engines.dsh >=0.3.0-0 <0.4.0-0`. dsh 0.2.x is no longer
-  supported; 0.11.1 remains the last release for it. The plugin uses the 0.3
-  request middleware, route `auth` policy, and `connection.authentication`
-  registry, none of which exist in 0.2.x.
+  statistics sidebar entry, the draft dialog, and the Dev plugins settings
+  section all worked, and the client loaded without exceptions.
+- Declared range: `engines.dsh >=0.4.0-0 <0.5.0-0`. dsh 0.3.x is no longer
+  supported; 0.18.1 remains the last release for it. The plugin now injects
+  the colon-separated associated service keys introduced in dsh 0.4.
 - The plugin row is Web-profile only; in a profile without a `connection` service the row stays inactive, so installing it there achieves nothing.
 - `npm install -g @deepseek-ai/dsh@<version>` replaces the dsh install but not the profile: the plugin keeps working after a dsh upgrade. Restart `dsh web` to load a new dsh version.
 - The alias seam depends on the `webserver/entry-url` rows carrying the process token and on `webserver/request` remaining a waterfall. If either changes, the alias redirect is skipped and the printed process-token URL keeps working; the plugin no longer fails boot when a fixed token is configured.
@@ -628,9 +633,9 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
 - The composer Enter rewrite depends on dsh-internal DOM markers (`[data-composer-card]`, `[data-lexical-editor="true"]`, `[data-trigger-menu]`). If a future dsh release renames them, the listener finds no composer and silently no-ops, restoring stock Enter-sends; it never breaks the page. The draft box inserts through the Lexical root element's `__lexicalEditor` handle and `parseEditorState`/`setEditorState`; if a future dsh drops that handle, insertion fails with a message telling the user to copy the draft manually, and the stored draft is untouched.
 - The login form and token alias rely on `connection.admit` and the `webserver/request` waterfall. If either is absent, the middleware delegates to the stock `401` and the rest of the plugin keeps working.
 - Feishu delivery needs `agent/status`, `agent/error`, the `session/event` approval audit pair, and the `user-questions/request` waterfall. If a future dsh version drops one, that event class stays silent while the browser half keeps working. The Host must reach the webhook over HTTPS (loopback HTTP is allowed for tests); messages are not retried, and the settings are stored in plain text in the profile patch.
-- Browser notifications resolve the nested `uiSession.sessionStatus` inside `ctx.inject`; when it is absent only notifications stay off, while the stats panel, TPS pill, settings section, and composer rewrite keep running. `ctx.sessions` remains required by the notification subscription. The page must stay open for notifications; there is no push subscription. The client session list projects the raw `parentSessionId` field onto rows as `parentId`; both shapes suppress a row that carries a parent link, so subagent rows stop notifying.
+- Browser notifications resolve the associated `uiSession:sessionStatus` service inside `ctx.inject`; when it is absent only notifications stay off, while the stats panel, TPS pill, settings section, and composer rewrite keep running. `ctx.sessions` remains required by the notification subscription. The page must stay open for notifications; there is no push subscription. The client session list projects the raw `parentSessionId` field onto rows as `parentId`; both shapes suppress a row that carries a parent link, so subagent rows stop notifying.
 - Notification clicks go through the service worker registered by the client. If the Host route `/dsh-dev-plugins/sw.js` is unreachable, or the origin is not a secure context, the client falls back to page notifications and the browser's own click activation. The worker holds the tab table in memory: after Chrome stops the idle worker, the first click falls back to the focused tab (or the first dsh tab) instead of the tab that was showing the Session; the next viewing update restores the mapping.
-- Token statistics need `ctx.sessionQuery` (`listSessions` and `readSession`), `ctx.workspaceRegistry` (optional; an absent registry falls back to per-directory grouping), `ctx.sessionPersistence` (optional; together with `ctx.sessions` it lists live and persisted Sessions directly and validates the persisted cache), `ctx.sessions` (optional; without it the listing falls back to `ctx.sessionQuery.listSessions`), and `ctx.webServer.register`. When the session query service is missing, the data route answers `503` and the panel shows its load error; without `ctx.sessionPersistence` the cache is process-local and a restart rescans everything.
+- Token statistics need `ctx.sessionQuery` (`listSessions` and `readSession`), `ctx.workspaceRegistry` (optional; 0.4 reads a workspace directory through `environments.mainDirectory(defaultEnvironmentId)`, and an absent registry falls back to per-directory grouping), `ctx.sessionPersistence` (optional; together with `ctx.sessions` it lists live and persisted Sessions directly and validates the persisted cache), `ctx.sessions` (optional; without it the listing falls back to `ctx.sessionQuery.listSessions`), and `ctx.webServer.register`. When the session query service is missing, the data route answers `503` and the panel shows its load error; without `ctx.sessionPersistence` the cache is process-local and a restart rescans everything.
 - The alias token is captured once from the startup entry URL. A host-plugin reload keeps the captured value; a `dsh web` restart minted a new process token, so restart reprints the new URL and the alias follows it.
 
 ## Development

@@ -215,8 +215,9 @@ test('the collector caches whole-log folds and recomputes dirty sessions', async
     },
     workspaceRegistry: {
       list: () => [
-        { id: 'ws', title: 'Alpha', path: '/code/alpha', sessionIds: ['a'] },
+        { id: 'ws', title: 'Alpha', defaultEnvironmentId: 'env-alpha', sessionIds: ['a'] },
       ],
+      environments: { mainDirectory: (id) => (id === 'env-alpha' ? '/code/alpha' : '') },
     },
   })
   const collector = createStatsCollector(ctx)
@@ -224,6 +225,7 @@ test('the collector caches whole-log folds and recomputes dirty sessions', async
   assert.deepEqual(reads.sort(), ['a', 'b'])
   assert.equal(first.scannedSessions, 2)
   assert.equal(first.workspaces.length, 2)
+  assert.equal(first.workspaces.find((row) => row.id === 'ws')?.path, '/code/alpha')
   const second = await collector.collect({ timeZone: 'UTC' })
   assert.equal(reads.length, 2)
   assert.equal(second.totals.totalTokens, 22)
@@ -541,7 +543,8 @@ test('the collector resolves a subagent workspace through its parent chain', asy
       }),
     },
     workspaceRegistry: {
-      list: () => [{ id: 'ws', title: 'Alpha', path: '/code/alpha', sessionIds: [] }],
+      list: () => [{ id: 'ws', title: 'Alpha', defaultEnvironmentId: 'env-alpha', sessionIds: [] }],
+      environments: { mainDirectory: () => '/code/alpha' },
     },
   })
   const collector = createStatsCollector(ctx)

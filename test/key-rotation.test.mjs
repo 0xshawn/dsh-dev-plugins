@@ -57,6 +57,23 @@ function liveConfig(accounts, overrides = {}) {
   }
 }
 
+/** Build an agent/request-finish payload for a failed model request. */
+function requestFinish(options = {}) {
+  const { agent = {}, provider = 'open-design', failure = { code: 'QUOTA', message: 'quota exhausted' }, kind = 'error' } = options
+  return {
+    agent,
+    turn: 1,
+    step: 1,
+    attemptId: 'attempt-1',
+    config: { provider },
+    reason: { kind, failure },
+    startTime: 0,
+    endTime: 1,
+    retryPolicy: undefined,
+    signal: new AbortController().signal,
+  }
+}
+
 /** Minimal llm service; outcomes map an Authorization value to ok, error, or throw. */
 function fakeLlm(ctx, outcomes) {
   const calls = []
@@ -189,18 +206,9 @@ test('the installer injects the active key and rotates only on quota failure', a
   request({ provider: 'open-design' }, headers, () => headers)
   assert.equal(headers.get('authorization'), 'Bearer key-one')
 
-  const onError = ctx.listener('agent/request-error')
+  const onFinish = ctx.listener('agent/request-finish')
   const stop = async () => ({ kind: 'stop' })
-  const action = await onError(
-    {
-      agent: {},
-      turn: 1,
-      step: 1,
-      provider: 'open-design',
-      failure: { code: 'QUOTA', message: 'quota exhausted' },
-    },
-    stop,
-  )
+  const action = await onFinish(requestFinish(), stop)
   assert.deepEqual(action, { kind: 'retry' })
   assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
   assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY > Date.now())
@@ -209,16 +217,7 @@ test('the installer injects the active key and rotates only on quota failure', a
   request({ provider: 'open-design' }, nextHeaders, () => nextHeaders)
   assert.equal(nextHeaders.get('authorization'), 'Bearer key-two')
 
-  const second = await onError(
-    {
-      agent: {},
-      turn: 1,
-      step: 1,
-      provider: 'open-design',
-      failure: { code: 'QUOTA', message: 'quota exhausted' },
-    },
-    stop,
-  )
+  const second = await onFinish(requestFinish(), stop)
   assert.deepEqual(second, { kind: 'stop' })
   assert.ok(controller.snapshot().cooldowns.OPEN_DESIGN_API_KEY_2 > Date.now())
 })
@@ -237,16 +236,10 @@ test('a transient 429 leaves the active key untouched', async () => {
   })
   const controller = installKeyRotation(ctx, liveConfig(accounts), { statePath })
   await controller.reload()
-  const onError = ctx.listener('agent/request-error')
+  const onFinish = ctx.listener('agent/request-finish')
   let called = false
-  const action = await onError(
-    {
-      agent: {},
-      turn: 1,
-      step: 1,
-      provider: 'open-design',
-      failure: { code: 'RATE_LIMIT', status: 429, message: 'rate_limit_exceeded' },
-    },
+  const action = await onFinish(
+    requestFinish({ failure: { code: 'RATE_LIMIT', status: 429, message: 'rate_limit_exceeded' } }),
     async () => {
       called = true
       return { kind: 'stop' }
@@ -254,6 +247,37 @@ test('a transient 429 leaves the active key untouched', async () => {
   )
   assert.equal(called, true)
   assert.deepEqual(action, { kind: 'stop' })
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
+})
+
+test('a successful finish delegates without rotating', async () => {
+  const home = await tempHome()
+  const statePath = join(home, 'state.json')
+  const ctx = fakeContext({
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  })
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath },
+  )
+  await controller.reload()
+  assert.equal(ctx.listener('agent/request-error'), undefined)
+  let nextCalls = 0
+  const action = await ctx.listener('agent/request-finish')(
+    { ...requestFinish(), reason: { kind: 'stop' } },
+    async () => {
+      nextCalls += 1
+      return { kind: 'stop' }
+    },
+  )
+  assert.deepEqual(action, { kind: 'stop' })
+  assert.equal(nextCalls, 1)
   assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
 })
 
@@ -277,29 +301,17 @@ test('a stale concurrent failure does not cool the newly active key', async () =
   headers({ provider: 'open-design', sessionId: 's1' }, requestA, () => requestA)
   const requestB = new Headers()
   headers({ provider: 'open-design', sessionId: 's2' }, requestB, () => requestB)
-  const onError = ctx.listener('agent/request-error')
+  const onFinish = ctx.listener('agent/request-finish')
 
-  const first = await onError(
-    {
-      agent: { session: { id: 's1' } },
-      turn: 1,
-      step: 1,
-      provider: 'open-design',
-      failure: { code: 'QUOTA', message: 'quota exhausted' },
-    },
+  const first = await onFinish(
+    requestFinish({ agent: { session: { id: 's1' } } }),
     async () => ({ kind: 'stop' }),
   )
   assert.deepEqual(first, { kind: 'retry' })
   assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
 
-  const second = await onError(
-    {
-      agent: { session: { id: 's2' } },
-      turn: 1,
-      step: 1,
-      provider: 'open-design',
-      failure: { code: 'QUOTA', message: 'quota exhausted' },
-    },
+  const second = await onFinish(
+    requestFinish({ agent: { session: { id: 's2' } } }),
     async () => ({ kind: 'stop' }),
   )
   assert.deepEqual(second, { kind: 'retry' })
@@ -324,14 +336,8 @@ test('rotation stays terminal when no configured key resolves', async () => {
   )
   await controller.reload()
   let nextCalls = 0
-  const action = await ctx.listener('agent/request-error')(
-    {
-      agent: {},
-      turn: 1,
-      step: 1,
-      provider: 'open-design',
-      failure: { code: 'QUOTA', message: 'quota exhausted' },
-    },
+  const action = await ctx.listener('agent/request-finish')(
+    requestFinish(),
     async () => {
       nextCalls += 1
       return { kind: 'stop' }
@@ -404,15 +410,9 @@ test('the status route reports the active key, masks, and cooldowns', async () =
   assert.equal(route.path, '/dsh-dev-plugins/key-rotation/status')
   assert.equal(route.auth, 'required')
 
-  const onError = ctx.listener('agent/request-error')
-  await onError(
-    {
-      agent: {},
-      turn: 1,
-      step: 1,
-      provider: 'open-design',
-      failure: { code: 'QUOTA', message: 'quota exhausted' },
-    },
+  const onFinish = ctx.listener('agent/request-finish')
+  await onFinish(
+    requestFinish(),
     async () => ({ kind: 'stop' }),
   )
 

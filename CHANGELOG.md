@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.19.0 — 2026-12-29
+
+Support dsh 0.4.0-rc.1.
+
+- Key rotation listens to the `agent/request-finish` waterfall and reads the
+  provider from `config.provider` and the failure from `reason.failure`.
+  Non-failure finish reasons delegate to the next listener without rotating.
+- Token statistics resolve each workspace directory through
+  `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)`; dsh
+  0.4 no longer stores `Workspace.path`.
+- Associated Cordis service keys use the 0.4 colon form:
+  `connection:authentication` on the Host and `remote:credentials` and
+  `uiSession:sessionStatus` on the Client.
+- `engines.dsh` is now `>=0.4.0-0 <0.5.0-0`.
+- Checked the upgrade guides from dsh 0.3.0-rc.4 through 0.4.0-alpha.3
+  against every Host and Client surface the plugin uses, and exercised an
+  isolated Web profile on dsh 0.4.0-rc.1: token alias redirect, login form,
+  five injected feature globals, Token usage page, draft dialog, Dev plugins
+  settings section, notification worker route, and key-rotation status route.
+
 ## 0.18.1 — 2026-12-18
 
 Verify compatibility with dsh 0.3.0-rc.4.
