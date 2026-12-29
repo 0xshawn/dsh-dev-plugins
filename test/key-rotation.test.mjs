@@ -281,6 +281,32 @@ test('a successful finish delegates without rotating', async () => {
   assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
 })
 
+test('an aborted quota failure rotates while another provider delegates', async () => {
+  const home = await tempHome()
+  const ctx = fakeContext({
+    credentials: {
+      resolve: async (ref) => ({ value: ref === 'OPEN_DESIGN_API_KEY' ? 'key-one' : 'key-two' }),
+    },
+  })
+  const controller = installKeyRotation(
+    ctx,
+    liveConfig([
+      { ref: 'OPEN_DESIGN_API_KEY', label: '' },
+      { ref: 'OPEN_DESIGN_API_KEY_2', label: '' },
+    ]),
+    { statePath: join(home, 'state.json') },
+  )
+  await controller.reload()
+  const next = async () => ({ kind: 'stop' })
+  const other = await ctx.listener('agent/request-finish')(requestFinish({ provider: 'other' }), next)
+  assert.deepEqual(other, { kind: 'stop' })
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY')
+
+  const action = await ctx.listener('agent/request-finish')(requestFinish({ kind: 'aborted' }), next)
+  assert.deepEqual(action, { kind: 'retry' })
+  assert.equal(controller.snapshot().activeRef, 'OPEN_DESIGN_API_KEY_2')
+})
+
 test('a stale concurrent failure does not cool the newly active key', async () => {
   const home = await tempHome()
   const statePath = join(home, 'state.json')

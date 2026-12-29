@@ -608,8 +608,11 @@ The package is a dsh **bundle**: `cordis.patch.yml` is a patch layer over `@deep
   colon-separated associated service keys. Key rotation now reads
   `config.provider` and `reason.failure`, token statistics resolve a
   workspace directory through
-  `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)`, and
-  the plugin injects `connection:authentication`, `remote:credentials`, and
+  `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` and
+  follow the 0.4 membership rule: `sessionIds` (or an ancestor on the parent
+  chain) chooses the workspace, and an unregistered Session keeps a
+  per-directory row instead of being attached by cwd. The plugin injects
+  `connection:authentication`, `remote:credentials`, and
   `uiSession:sessionStatus`. On an isolated Web profile the fixed-token
   redirect, token form, token statistics and notification worker routes,
   key-rotation status route, five injected feature globals, the Token

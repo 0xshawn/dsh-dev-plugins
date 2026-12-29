@@ -327,7 +327,7 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 
 ## 兼容性
 
-- 目标版本为 dsh `0.4.0-rc.1`。已对照插件使用的全部 Host 与 Client 接口检查 `0.3.0-rc.4` 到 `0.4.0-alpha.3` 的升级指南；涉及已用接口的条目是 `agent/request-finish` waterfall、工作区环境存储与冒号式关联服务键。key rotation 现在读取 `config.provider` 与 `reason.failure`，Token 统计通过 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` 解析工作区目录，插件注入 `connection:authentication`、`remote:credentials` 与 `uiSession:sessionStatus`。在隔离的 Web profile 上，固定令牌跳转、令牌表单、Token 统计与通知 service worker 路由、key-rotation 状态路由、五个注入功能全局变量、Token 统计侧边栏入口、草稿弹窗与 Dev plugins 设置分区均正常工作，客户端加载无异常。
+- 目标版本为 dsh `0.4.0-rc.1`。已对照插件使用的全部 Host 与 Client 接口检查 `0.3.0-rc.4` 到 `0.4.0-alpha.3` 的升级指南；涉及已用接口的条目是 `agent/request-finish` waterfall、工作区环境存储与冒号式关联服务键。key rotation 现在读取 `config.provider` 与 `reason.failure`，Token 统计通过 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` 解析工作区目录并遵循 0.4 的成员规则：由 `sessionIds`（或父链上的祖先）决定工作区，未注册的会话保留按目录回退的行，不再按 cwd 挂到工作区。插件注入 `connection:authentication`、`remote:credentials` 与 `uiSession:sessionStatus`。在隔离的 Web profile 上，固定令牌跳转、令牌表单、Token 统计与通知 service worker 路由、key-rotation 状态路由、五个注入功能全局变量、Token 统计侧边栏入口、草稿弹窗与 Dev plugins 设置分区均正常工作，客户端加载无异常。
 - 声明范围：`engines.dsh >=0.4.0-0 <0.5.0-0`。不再支持 dsh 0.3.x；0.18.1 是最后一个支持它的版本。插件现在注入 dsh 0.4 引入的冒号式关联服务键。
 - 插件行仅适用于 Web profile；没有 `connection` 服务的 profile 中该行保持 inactive，安装也不会生效。
 - `npm install -g @deepseek-ai/dsh@<version>` 升级 dsh 不会改动 profile，插件继续可用；升级后重启 `dsh web` 即加载新版本。

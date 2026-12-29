@@ -8,8 +8,10 @@ Support dsh 0.4.0-rc.1.
   provider from `config.provider` and the failure from `reason.failure`.
   Non-failure finish reasons delegate to the next listener without rotating.
 - Token statistics resolve each workspace directory through
-  `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)`; dsh
-  0.4 no longer stores `Workspace.path`.
+  `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` and
+  follow dsh 0.4's `sessionIds` membership: an unregistered Session keeps its
+  per-directory fallback row instead of being attached by cwd, and a subagent
+  inherits the first workspace on its parent chain.
 - Associated Cordis service keys use the 0.4 colon form:
   `connection:authentication` on the Host and `remote:credentials` and
   `uiSession:sessionStatus` on the Client.
