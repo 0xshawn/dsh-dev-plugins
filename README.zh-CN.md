@@ -327,8 +327,8 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 
 ## 兼容性
 
-- 目标版本为 dsh `0.3.0-rc.4`。已对照插件使用的全部 Host 与 Client 接口检查 `0.3.0-alpha.1` 到 `0.3.0-rc.4` 的升级指南，没有影响本插件的破坏性变更。在隔离的 Web profile 上，固定令牌跳转、令牌表单、Token 统计与通知 service worker 路由、key-rotation 状态路由、五个注入功能全局变量、Token 统计侧边栏入口和草稿弹窗均正常工作，客户端加载无异常；部署 profile 的整套 Web bundle 也已在 `0.3.0-rc.4` 下完成组合并启动。
-- 声明范围：`engines.dsh >=0.3.0-0 <0.4.0-0`。不再支持 dsh 0.2.x；0.11.1 是最后一个支持它的版本。插件使用 0.3 的请求中间件、路由 `auth` 策略与 `connection.authentication` 注册表，0.2.x 均不存在。
+- 目标版本为 dsh `0.4.0-rc.1`。已对照插件使用的全部 Host 与 Client 接口检查 `0.3.0-rc.4` 到 `0.4.0-alpha.3` 的升级指南；涉及已用接口的条目是 `agent/request-finish` waterfall、工作区环境存储与冒号式关联服务键。key rotation 现在读取 `config.provider` 与 `reason.failure`，Token 统计通过 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` 解析工作区目录并遵循 0.4 的成员规则：由 `sessionIds`（或父链上的祖先）决定工作区，未注册的会话保留按目录回退的行，不再按 cwd 挂到工作区。插件注入 `connection:authentication`、`remote:credentials` 与 `uiSession:sessionStatus`。在隔离的 Web profile 上，固定令牌跳转、令牌表单、Token 统计与通知 service worker 路由、key-rotation 状态路由、五个注入功能全局变量、Token 统计侧边栏入口、草稿弹窗与 Dev plugins 设置分区均正常工作，客户端加载无异常。
+- 声明范围：`engines.dsh >=0.4.0-0 <0.5.0-0`。不再支持 dsh 0.3.x；0.18.1 是最后一个支持它的版本。插件现在注入 dsh 0.4 引入的冒号式关联服务键。
 - 插件行仅适用于 Web profile；没有 `connection` 服务的 profile 中该行保持 inactive，安装也不会生效。
 - `npm install -g @deepseek-ai/dsh@<version>` 升级 dsh 不会改动 profile，插件继续可用；升级后重启 `dsh web` 即加载新版本。
 - 别名机制依赖 `webserver/entry-url` 行携带进程令牌，以及 `webserver/request` 仍是 waterfall。任一变化时别名跳转会跳过，打印出的进程令牌 URL 仍可正常使用；配置固定令牌不会再导致启动失败。
@@ -338,8 +338,8 @@ bundle 还带一个 Chrome 扩展和一个本地 bridge，把浏览器变成 dsh
 - 输入框回车改写依赖 dsh 内部 DOM 标记（`[data-composer-card]`、`[data-lexical-editor="true"]`、`[data-trigger-menu]`）。若未来 dsh 改名，监听器找不到输入框便静默失效，恢复上游“回车发送”，不会破坏页面。草稿填入依赖 Lexical 根元素上的 `__lexicalEditor` 句柄与 `parseEditorState`/`setEditorState`；未来 dsh 去掉这个句柄时插入会失败并提示用户手动复制，已存草稿不受影响。
 - 登录表单与令牌别名依赖 `connection.admit` 与 `webserver/request` waterfall。任一缺失时中间件交回上游 `401`，插件其余功能继续工作。
 - 飞书投递依赖 `agent/status`、`agent/error`、`session/event` 的批准审计事件对，以及 `user-questions/request` waterfall。若未来 dsh 移除其中一项，对应事件类型会静默失效，浏览器半边继续工作。宿主必须能通过 HTTPS 访问 webhook（测试可用回环 HTTP）；消息不重试，设置以明文保存在 profile patch。
-- 浏览器通知在 `ctx.inject` 中解析 0.3 的嵌套服务 `uiSession.sessionStatus`；它缺失时只关闭通知，统计面板、TPS 胶囊、设置分区与输入框改写继续工作。通知订阅仍需要 `ctx.sessions`。通知要求页面保持打开，没有 push 订阅。点击由客户端注册的 service worker 处理：宿主路由 `/dsh-dev-plugins/sw.js` 不可达或来源不是安全上下文时，回退到页面通知与浏览器自身激活；worker 的标签表保存在内存里，Chrome 回收空闲 worker 后的第一次点击只能退回到聚焦标签页或第一个 dsh 标签页，下一次 view 上报后恢复映射。客户端会话列表会把原始 `parentSessionId` 字段投影到行上的 `parentId`；两种形状都会抑制带父链接的行，因此子会话行不会再发通知。
-- Token 统计依赖 `ctx.sessionQuery`（`listSessions` 与 `readSession`）、`ctx.workspaceRegistry`（可选；缺失时回退为按目录分组）、`ctx.sessionPersistence`（可选；与 `ctx.sessions` 一起可用时直接列出实时与持久化会话，并校验持久化缓存）、`ctx.sessions`（可选；缺失时回退到 `ctx.sessionQuery.listSessions`）以及 `ctx.webServer.register`。会话查询服务缺失时，数据路由返回 `503`，页面显示加载错误；缺少 `ctx.sessionPersistence` 时缓存只在进程内有效，重启后重新扫描。
+- 浏览器通知在 `ctx.inject` 中解析关联服务 `uiSession:sessionStatus`；它缺失时只关闭通知，统计面板、TPS 胶囊、设置分区与输入框改写继续工作。通知订阅仍需要 `ctx.sessions`。通知要求页面保持打开，没有 push 订阅。点击由客户端注册的 service worker 处理：宿主路由 `/dsh-dev-plugins/sw.js` 不可达或来源不是安全上下文时，回退到页面通知与浏览器自身激活；worker 的标签表保存在内存里，Chrome 回收空闲 worker 后的第一次点击只能退回到聚焦标签页或第一个 dsh 标签页，下一次 view 上报后恢复映射。客户端会话列表会把原始 `parentSessionId` 字段投影到行上的 `parentId`；两种形状都会抑制带父链接的行，因此子会话行不会再发通知。
+- Token 统计依赖 `ctx.sessionQuery`（`listSessions` 与 `readSession`）、`ctx.workspaceRegistry`（可选；0.4 通过 `environments.mainDirectory(defaultEnvironmentId)` 读取工作区目录，缺失时回退为按目录分组）、`ctx.sessionPersistence`（可选；与 `ctx.sessions` 一起可用时直接列出实时与持久化会话，并校验持久化缓存）、`ctx.sessions`（可选；缺失时回退到 `ctx.sessionQuery.listSessions`）以及 `ctx.webServer.register`。会话查询服务缺失时，数据路由返回 `503`，页面显示加载错误；缺少 `ctx.sessionPersistence` 时缓存只在进程内有效，重启后重新扫描。
 - 别名令牌在启动时从入口 URL 捕获一次。宿主插件热重载会沿用捕获值；`dsh web` 重启会生成新的进程令牌，因此重启会打印新 URL，别名随之跳转。
 
 ## 开发

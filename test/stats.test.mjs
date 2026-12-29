@@ -215,8 +215,9 @@ test('the collector caches whole-log folds and recomputes dirty sessions', async
     },
     workspaceRegistry: {
       list: () => [
-        { id: 'ws', title: 'Alpha', path: '/code/alpha', sessionIds: ['a'] },
+        { id: 'ws', title: 'Alpha', defaultEnvironmentId: 'env-alpha', sessionIds: ['a'] },
       ],
+      environments: { mainDirectory: (id) => (id === 'env-alpha' ? '/code/alpha' : '') },
     },
   })
   const collector = createStatsCollector(ctx)
@@ -224,6 +225,7 @@ test('the collector caches whole-log folds and recomputes dirty sessions', async
   assert.deepEqual(reads.sort(), ['a', 'b'])
   assert.equal(first.scannedSessions, 2)
   assert.equal(first.workspaces.length, 2)
+  assert.equal(first.workspaces.find((row) => row.id === 'ws')?.path, '/code/alpha')
   const second = await collector.collect({ timeZone: 'UTC' })
   assert.equal(reads.length, 2)
   assert.equal(second.totals.totalTokens, 22)
@@ -541,14 +543,61 @@ test('the collector resolves a subagent workspace through its parent chain', asy
       }),
     },
     workspaceRegistry: {
-      list: () => [{ id: 'ws', title: 'Alpha', path: '/code/alpha', sessionIds: [] }],
+      list: () => [{ id: 'ws', title: 'Alpha', defaultEnvironmentId: 'env-alpha', sessionIds: ['parent'] }],
+      environments: { mainDirectory: () => '/code/alpha' },
     },
   })
   const collector = createStatsCollector(ctx)
   const stats = await collector.collect({ timeZone: 'UTC' })
   assert.equal(stats.workspaces.length, 1)
   assert.equal(stats.workspaces[0].id, 'ws')
+  assert.equal(stats.workspaces[0].path, '/code/alpha')
   assert.equal(stats.workspaces[0].sessions, 2)
+})
+
+test('the collector does not attach an unregistered session by directory', async () => {
+  const records = [
+    { header: { id: 'a', createdAt: 1, cwd: '/code/alpha', isSeeded: false }, live: false, persisted: true },
+  ]
+  const ctx = fakeContext({
+    sessionQuery: {
+      listSessions: async () => records,
+      readSession: async (id) => ({
+        session: records.find((record) => record.header.id === id).header,
+        inheritedEventCount: 0,
+        events: [message(0, Date.now(), 1, 1, { inputTokens: 10, outputTokens: 1 })],
+      }),
+    },
+    workspaceRegistry: {
+      list: () => [{ id: 'ws', title: 'Alpha', defaultEnvironmentId: 'env-alpha', sessionIds: [] }],
+      environments: { mainDirectory: () => '/code/alpha' },
+    },
+  })
+  const stats = await createStatsCollector(ctx).collect({ timeZone: 'UTC' })
+  assert.equal(stats.workspaces.length, 1)
+  assert.equal(stats.workspaces[0].id, 'cwd:/code/alpha')
+  assert.equal(stats.workspaces[0].title, 'alpha')
+  assert.equal(stats.workspaces[0].path, '/code/alpha')
+})
+
+test('the collector keeps a per-directory fallback path without a registry', async () => {
+  const records = [
+    { header: { id: 'a', createdAt: 1, cwd: '/code/alpha', isSeeded: false }, live: false, persisted: true },
+  ]
+  const ctx = fakeContext({
+    sessionQuery: {
+      listSessions: async () => records,
+      readSession: async (id) => ({
+        session: records.find((record) => record.header.id === id).header,
+        inheritedEventCount: 0,
+        events: [message(0, Date.now(), 1, 1, { inputTokens: 10, outputTokens: 1 })],
+      }),
+    },
+  })
+  const stats = await createStatsCollector(ctx).collect({ timeZone: 'UTC' })
+  assert.equal(stats.workspaces.length, 1)
+  assert.equal(stats.workspaces[0].id, 'cwd:/code/alpha')
+  assert.equal(stats.workspaces[0].path, '/code/alpha')
 })
 
 test('the collector reports an unavailable session query service', async () => {
